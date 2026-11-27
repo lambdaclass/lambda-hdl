@@ -7,6 +7,8 @@ import LambdaHDL.Core.Pipeline
 import LambdaHDL.Core.Struct
 import LambdaHDL.Core.DAG
 import LambdaHDL.Core.Estimate
+import LambdaHDL.Core.Domain
+import LambdaHDL.Core.Schedule
 import LambdaHDL.StdLib
 import LambdaHDL.Sim.VCD
 import LambdaHDL.Proofs.Soundness

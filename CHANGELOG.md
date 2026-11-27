@@ -2,6 +2,15 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.4.0] — 2026-11-27
+
+### Added
+- **Phantom Clock-Domain Type Safety (`DSig dom t`)** ([Domain.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Domain.lean)):
+  - Zero-cost phantom `ClockDomain` type index on hardware signals so cross-domain mixing is a **Lean compile-time type error** — closing the final type-safety gap vs. Sparkle's `Signal dom α`!
+  - Includes explicit synthesizable `cdcCross2FF` 2-FF domain crossing boundary and `DSig.add_eval` theorem.
+- **Bluespec / MIT Koika Rule Conflict Matrix Analyzer** ([Schedule.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Schedule.lean)):
+  - Statically classifies every pair of `HRule`s as `CF` (Conflict-Free), `SB` (Sequenced-Before), `SA` (Sequenced-After), or `C` (Conflict) with machine-checked `conflictFree_writes_disjoint` soundness theorem and `reportSchedule` summary.
+
 ## [0.3.0] — 2026-11-27
 
 ### Added

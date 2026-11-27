@@ -263,3 +263,4 @@ def main : IO Unit := do
   | .ok () => pure ()
   IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + SkidBuffer32_bmc.smt2 (16-cycle SMT2 BMC)"
   IO.println (LambdaHDL.Estimate.reportPPA skidMod 4)
+  IO.println (LambdaHDL.Schedule.reportSchedule guardedFIFO4)
