@@ -258,21 +258,43 @@ def main : IO Unit := do
   let axi4Mod := LambdaHDL.Protocols.AXI4.splitToAXI4Bridge "SplitToAXI4Bridge"
   let axilMod := LambdaHDL.Protocols.AXI4Lite.gpuAXI4LiteCSR "AXI4LiteCSR"
   let mux4Mod := LambdaHDL.Protocols.AXI4Mux4.axi4Mux4 "AXI4Mux4"
+  let afifoMod := LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4 "AsyncFIFO4" 32
+  -- Exercise Timing-Driven AutoPipeline on a 3-stage chained combinational MAC cone!
+  let combChainMod : HModule :=
+    LambdaHDL.Builder.buildModule "CombMACChain" do
+      let a ← LambdaHDL.Builder.inputBV "a" 32
+      let b ← LambdaHDL.Builder.inputBV "b" 32
+      let c ← LambdaHDL.Builder.inputBV "c" 32
+      let p1 ← LambdaHDL.Builder.wire "p1" (a * b)
+      let s1 ← LambdaHDL.Builder.wire "s1" (p1 + c)
+      let p2 ← LambdaHDL.Builder.wire "p2" (s1 * c)
+      let s2 ← LambdaHDL.Builder.wire "s2" (p2 + a)
+      LambdaHDL.Builder.output "out" s2
+  let (autoPipedMod, apLat) := LambdaHDL.AutoPipeline.autoPipelineModule 10 combChainMod
+  let autoPipedDesign : HDesign := { top := autoPipedMod.name, modules := [autoPipedMod] }
+  let autoSchedFifo := LambdaHDL.AutoSchedule.autoScheduleModule guardedFIFO4
+  match LambdaHDL.Check.checkModule autoSchedFifo with
+  | .error err => throw <| IO.userError s!"[lambda-hdl-gen] AutoSchedule check failed: {err}"
+  | .ok () => pure ()
+
   for d in [LambdaHDL.Protocols.AXI4.splitToAXI4BridgeDesign,
             LambdaHDL.Protocols.AXI4Lite.gpuAXI4LiteCSRDesign,
-            LambdaHDL.Protocols.AXI4Mux4.axi4Mux4Design] do
+            LambdaHDL.Protocols.AXI4Mux4.axi4Mux4Design,
+            LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4Design,
+            autoPipedDesign] do
     match LambdaHDL.Check.checkDesign d with
     | .error err =>
       throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for {d.top}: {err}"
     | .ok () => pure ()
     IO.FS.writeFile (outDir / s!"{d.top}.fir") (LambdaHDL.Backend.FIRRTL.emitDesign d)
     IO.FS.writeFile (outDir / s!"{d.top}.sv")  (LambdaHDL.Backend.Verilog.emitDesign d)
+  IO.println s!"[lambda-hdl-gen] AutoPipeline partitioned CombMACChain -> {autoPipedMod.name} (latency={apLat} cycles, regs={autoPipedMod.regs.length})"
 
   -- Auto-generate C header for AXI4-Lite GPU CSRs (zero RTL/SW address drift!)
   IO.FS.writeFile (outDir / "gpu_soc_csr.h")
     (LambdaHDL.Protocols.AXI4Lite.emitCSRHeader "GPU_SOC_CSR_H" "GPU_CSR" LambdaHDL.Protocols.AXI4Lite.gpuSoCCSRs)
 
-  -- Emit 10 Positive Z3 Formal Proofs (16-Cycle BMC + Unbounded k-Induction for ALL t >= 0!)
+  -- Emit 11 Positive Z3 Formal Proofs (16-Cycle BMC + Unbounded k-Induction for ALL t >= 0!)
   IO.FS.writeFile (outDir / "SkidBuffer32_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC skidMod 16)
   IO.FS.writeFile (outDir / "SkidBuffer32_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep skidMod 2)
   IO.FS.writeFile (outDir / "GuardedFIFO4_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC guardedFIFO4 16)
@@ -283,6 +305,7 @@ def main : IO Unit := do
   IO.FS.writeFile (outDir / "AXI4LiteCSR_kind.smt2")       (LambdaHDL.Backend.SMT2.emitKInductionStep axilMod 1)
   IO.FS.writeFile (outDir / "AXI4Mux4_bmc.smt2")           (LambdaHDL.Backend.SMT2.emitBMC mux4Mod 16)
   IO.FS.writeFile (outDir / "AXI4Mux4_kind.smt2")          (LambdaHDL.Backend.SMT2.emitKInductionStep mux4Mod 1)
+  IO.FS.writeFile (outDir / "AsyncFIFO4_bmc.smt2")         (LambdaHDL.Backend.SMT2.emitBMC afifoMod 16)
 
   -- Emit 2 Positive Z3 Combinational Equivalence Checks (CEC: ALL 2^N inputs!)
   let cseMod := LambdaHDL.DAG.cseModule (vecMACCore 4)

@@ -1,6 +1,6 @@
-# `lambda-hdl` (λ-HDL) v0.7
+# `lambda-hdl` (λ-HDL) v0.8
 
-**A clean-sheet, formally verified, deeply-embedded Hardware Description Language in Lean 4 with a Type-Safe `ModuleM` Builder, Guarded Atomic Rules, Bluespec/Koika EHRs (`EHR2`/`EHR3`), Phantom Clock Domains (`DSig`), Proved-Sound DAG CSE (`cseExpr_sound`), Auto-Balanced Pipelining (`delayMatch`), Static PPA & Rule Conflict Analysis, Live Z3 BMC + Unbounded $k$-Induction + CEC + Non-Vacuity Mutant Audits + Counterexample `.vcd` Dumper, Formally Verified ARM AXI4 / AXI4-Lite / 4→1 AXI4 Interconnect IP, Pure Lean VCD Waveforms, Native C++17 Simulator, Direct SystemVerilog, and CIRCT / FIRRTL 4.0 Backends.**
+**A clean-sheet, formally verified, deeply-embedded Hardware Description Language in Lean 4 with a Type-Safe `ModuleM` Builder, Bidirectional `Bundle`s, Bluespec/Koika Automatic Maximal Rule Scheduler (`autoSchedule_conflict_mutex`) & EHRs (`EHR2`/`EHR3`), Timing-Driven `AutoPipeline`, Phantom Clock Domains (`DSig`) & Gray-Code `AsyncFIFO`, Proved-Sound DAG CSE (`cseExpr_sound`), Static PPA Estimator, Live Z3 BMC + Unbounded $k$-Induction + CEC + Non-Vacuity Mutant Audits + Counterexample `.vcd` Dumper, Non-Vacuous Yosys Pure-I/O Miter Backend LEC (`Direct SV ≡ CIRCT firtool SV`), CIRCT `arcilator` LLVM Flow, and Formally Verified ARM AXI4 / AXI4-Lite / 4→1 AXI4 Interconnect IP.**
 
 Built completely from scratch in pure Lean 4 (**zero Sparkle code, zero external Lean dependencies, zero `MetaM` `Lean.Expr` scraping, zero `sorry`, zero `panic!`**).
 

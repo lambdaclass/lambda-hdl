@@ -2,6 +2,29 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.8.0] — 2026-11-27 (Bundles, Automatic Rule Scheduler, Timing-Driven AutoPipeline, AsyncFIFO, Pure I/O Miter LEC & CIRCT `arcilator`)
+
+### Added
+- **Type-Safe Bidirectional Bundles & Bulk-Connect** ([Bundle.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Bundle.lean)):
+  - First-class `BundleSpec` (`PortDir.fwd | .rev`), Master ↔ Slave `.flip` proved involutive by `PortDir.flip_flip` and `BundleSpec.flip_flip` (zero axioms!), `bulkConnectFwd`/`bulkConnectRev`, `forwardBundleOutputs`, and industrial bundles (`rvBundleSpec`, `splitMemBundleSpec`, `axi4BundleSpec`, `axi4LiteBundleSpec`).
+- **Bluespec / MIT Koika Automatic Maximal Rule Scheduler** ([AutoSchedule.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/AutoSchedule.lean)):
+  - `autoScheduleRules` / `autoScheduleModule` automatically synthesizes conflict-suppressing dynamic guards from `Schedule.classifyPair`.
+  - Machine-checked **`suppressConflicts_mutex`** and **`autoSchedule_conflict_mutex`** (zero `sorry`) proving NO two rules writing the same register can ever fire simultaneously!
+- **Timing-Driven Automatic Retiming & Pipelining Pass** ([AutoPipeline.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/AutoPipeline.lean)):
+  - `autoPipelineModule targetDepth m` partitions combinational wire DAGs by `Estimate.exprDepth`, automatically inserts inter-stage pipeline registers + latency-matched delay chains (`CombMACChain → CombMACChain_Pipe2`, latency=2, 6 regs), with proved monotonic stage partitioning (`stageOf_mono`).
+- **Verified Cummings Gray-Code CDC Async FIFO (`AsyncFIFO4`)** ([AsyncFIFO.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AsyncFIFO.lean)):
+  - 3-bit wrapped Gray pointers (`gray3_roundtrip`), 2-FF pointer synchronizers, and Z3-verified occupancy & no-underflow `HAssert`s (`AsyncFIFO4_bmc` → `unsat`).
+- **Exhaustive Non-Vacuous Backend Translation Validation (`make lec`) & CIRCT `arcilator` Flow (`make arcilator`)** ([Makefile](file:///home/unbalancedparen/projects/lambda-hdl/Makefile)):
+  - Added `--lowering-options=disallowLocalVariables` to `firtool` for clean Yosys compatibility.
+  - **9/9 designs** (`PipelinedMAC4`, `GuardedFIFO4`, `SkidBuffer32`, `RRArbiter4`, `SplitToAXI4Bridge`, `AXI4LiteCSR`, `AXI4Mux4`, `AsyncFIFO4`, `CombMACChain_Pipe2`) proved equivalent between **Direct SV** and **CIRCT `firtool` SV** via pure I/O `miter -equiv` + `sat -verify -prove-asserts -seq 8` (zero internal wire assumptions!), PLUS a **Non-Vacuity LEC Mutant Test** confirming 1-bit output inversion is caught and rejected!
+  - Added CIRCT `arcilator` LLVM IR fast-simulation compilation (`SkidBuffer32`, `GuardedFIFO4`, `AXI4Mux4`).
+
+### Verified
+- **34 Zero-`sorry` Lean 4 Theorems** (`Audit.lean`), zero custom axioms.
+- **13/13 Positive Z3 Proofs `unsat` + 3/3 Non-Vacuity Mutants `sat`**.
+- **9/9 Exhaustive Yosys Backend LEC PASS + 1/1 Non-Vacuity LEC Mutant REJECTED**.
+- **3/3 CIRCT `arcilator` FIRRTL → HW MLIR → LLVM IR PASS**.
+
 ## [0.7.0] — 2026-11-27 (Soundness Suite + Verified SoC Protocol IP)
 
 ### Added

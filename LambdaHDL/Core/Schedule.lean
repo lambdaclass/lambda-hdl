@@ -44,7 +44,7 @@ def ruleReadRegs (regNames : List String) (r : HRule) : List String :=
 def ruleWriteRegs (r : HRule) : List String :=
   r.targets.eraseDups
 
-private def intersects (a b : List String) : Bool :=
+def intersects (a b : List String) : Bool :=
   a.any fun x => b.contains x
 
 /-- Compute the Bluespec/Koika conflict relation between rules `r1` and `r2`. -/

@@ -16,6 +16,12 @@ import LambdaHDL
 #print axioms LambdaHDL.Protocols.AXI4.expandWordMaskToStrb16_eq_spec
 #print axioms LambdaHDL.Protocols.AXI4Mux4.axi4IdWiden_master_roundtrip
 #print axioms LambdaHDL.Protocols.AXI4Mux4.axi4IdWiden_tag_roundtrip
+#print axioms LambdaHDL.Protocols.AsyncFIFO.gray3_roundtrip
+#print axioms LambdaHDL.Bundle.PortDir.flip_flip
+#print axioms LambdaHDL.Bundle.BundleSpec.flip_flip
+#print axioms LambdaHDL.AutoSchedule.suppressConflicts_mutex
+#print axioms LambdaHDL.AutoSchedule.autoSchedule_conflict_mutex
+#print axioms LambdaHDL.AutoPipeline.stageOf_mono
 #print axioms LambdaHDL.StdLib.rrArb4Expr_eq_spec
 #print axioms LambdaHDL.StdLib.rrArb4_grant_is_req
 #print axioms LambdaHDL.StdLib.gray8_roundtrip
