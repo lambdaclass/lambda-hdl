@@ -1,8 +1,13 @@
 import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
+import LambdaHDL.Core.Builder
+import LambdaHDL.Core.Check
 import LambdaHDL.Core.Pipeline
+import LambdaHDL.StdLib
+import LambdaHDL.Sim.VCD
 import LambdaHDL.Proofs.Soundness
 import LambdaHDL.Backend.FIRRTL
 import LambdaHDL.Backend.Verilog
+import LambdaHDL.Backend.CppSim
 import LambdaHDL.Examples.Showcase

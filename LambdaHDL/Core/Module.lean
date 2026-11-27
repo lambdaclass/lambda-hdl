@@ -2,16 +2,17 @@ import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 
 /-!
-# Guarded Atomic Rules, Explicit BRAMs & Hierarchical Modules (`LambdaHDL.Core.Module`)
+# Guarded Atomic Rules, Explicit BRAMs, Assertions & Hierarchical Modules (`LambdaHDL.Core.Module`)
 
 Core hardware module IR combining:
 1. **Typed Ports (`PortDecl`) & Local Wires (`WireDecl`)**
 2. **Typed Registers (`RegDecl`)** — including first-class `Vec n` register arrays!
-3. **Explicit Memories (`MemDecl`)** — `MemKind.syncBRAM` (true 1-cycle FPGA `RAMB18E1`/`RAMB36E1`)
-   vs. `MemKind.combLUT` (0-cycle combinational distributed RAM)
+3. **Explicit Memories (`MemDecl`)** — `MemKind.syncBRAM` (true 1-cycle FPGA `RAMB18E1`/`RAMB36E1`
+   with explicit `rEn` read-enable for zero-overhead pipeline stalling!) vs. `MemKind.combLUT`
 4. **Guarded Atomic Rules (`HRule`)** — Bluespec / MIT Koika style (`when guard => updates`)
    with deterministic priority-ordered atomic semantics and verified disjoint commutativity!
-5. **True Hierarchical Submodule Instances (`SubModInst`)** — emits real `inst` in FIRRTL
+5. **Formal Hardware Assertions (`HAssert`)** — checked in Lean simulation, FIRRTL `assert`, SV, and C++!
+6. **True Hierarchical Submodule Instances (`SubModInst`)** — emits real `inst` in FIRRTL
    and real module instantiations in SystemVerilog (never flattens multi-core designs!)
 -/
 
@@ -35,14 +36,16 @@ structure RegDecl where
   ty   : HType
   init : ty.denote
 
-/-- Explicit memory declaration (`syncBRAM` or `combLUT`) with 1R1W ports.
-    Read output is exposed in the module's environment as `bv dataWidth` named `name ++ "_rdata"`. -/
+/-- Explicit memory declaration (`syncBRAM` or `combLUT`) with 1R1W ports + optional `rEn`.
+    Read output is exposed in the module's environment as `bv dataWidth` named `name ++ "_rdata"`.
+    When `kind = .syncBRAM` and `rEn = false`, `name ++ "_rdata"` holds its previous registered value! -/
 structure MemDecl where
   name      : String
   kind      : MemKind
   addrWidth : Nat
   dataWidth : Nat
   rAddr     : HExpr (.bv addrWidth)
+  rEn       : HExpr .bit := .litBit true
   wEn       : HExpr .bit
   wAddr     : HExpr (.bv addrWidth)
   wData     : HExpr (.bv dataWidth)
@@ -60,6 +63,14 @@ namespace RegUpdate
 def targetName : RegUpdate → String
   | .setReg n _ _ => n
   | .setVecElem n _ _ _ _ _ _ => n
+
+def opt : RegUpdate → RegUpdate
+  | .setReg n ty v => .setReg n ty v.opt
+  | .setVecElem n len idxW hn el idx v => .setVecElem n len idxW hn el idx.opt v.opt
+
+def freeRefs : RegUpdate → List (String × HType)
+  | .setReg _ _ v => v.freeRefs
+  | .setVecElem _ _ _ _ _ idx v => idx.freeRefs ++ v.freeRefs
 
 /-- Apply a single update to a state environment, evaluating RHS against `readEnv`. -/
 def apply (readEnv stateEnv : HEnv) : RegUpdate → HEnv
@@ -81,6 +92,21 @@ structure HRule where
   name    : String
   guard   : HExpr .bit
   updates : List RegUpdate
+
+def HRule.opt (r : HRule) : HRule :=
+  { r with guard := r.guard.opt, updates := r.updates.map RegUpdate.opt }
+
+def HRule.targets (r : HRule) : List String :=
+  r.updates.map RegUpdate.targetName
+
+/-- Synchronous formal hardware assertion (`assert(cond)` when `!reset`). -/
+structure HAssert where
+  name : String
+  cond : HExpr .bit
+  msg  : String
+
+def HAssert.opt (a : HAssert) : HAssert :=
+  { a with cond := a.cond.opt }
 
 /-- Input wiring entry for a submodule instance (`childPort := parentExpr`). -/
 structure SubInputWire where
@@ -105,6 +131,7 @@ structure OutAssign where
 /-- Complete, deeply-embedded hardware module. -/
 structure HModule where
   name    : String
+  domain  : ClockDomain         := ClockDomain.default
   inputs  : List PortDecl
   outputs : List OutAssign
   wires   : List WireDecl       := []
@@ -112,11 +139,27 @@ structure HModule where
   mems    : List MemDecl        := []
   submods : List SubModInst     := []
   rules   : List HRule          := []
+  asserts : List HAssert        := []
+
+/-- Optimize all expressions inside an `HModule` via the verified `HExpr.opt` pass. -/
+def HModule.opt (m : HModule) : HModule :=
+  { m with
+    outputs := m.outputs.map fun o => { o with expr := o.expr.opt }
+    wires   := m.wires.map fun w => { w with expr := w.expr.opt }
+    mems    := m.mems.map fun mem =>
+      { mem with rAddr := mem.rAddr.opt, rEn := mem.rEn.opt, wEn := mem.wEn.opt, wAddr := mem.wAddr.opt, wData := mem.wData.opt }
+    submods := m.submods.map fun sub =>
+      { sub with inWires := sub.inWires.map fun iw => { iw with expr := iw.expr.opt } }
+    rules   := m.rules.map HRule.opt
+    asserts := m.asserts.map HAssert.opt }
 
 /-- Hierarchical hardware design: bottom-up list of unique modules + top module name. -/
 structure HDesign where
   top     : String
   modules : List HModule
+
+def HDesign.opt (d : HDesign) : HDesign :=
+  { d with modules := d.modules.map HModule.opt }
 
 /-! ## Exact Pure Executable Semantics (`stepModule` / `stepDesign`) -/
 
@@ -184,7 +227,7 @@ def stepRule (readEnv stateEnv : HEnv) (r : HRule) : HEnv :=
   else stateEnv
 
 /-- Execute one clock cycle of a module (including combinational wires, explicit
-    `syncBRAM`/`combLUT` memories, hierarchical submodule instances, and guarded atomic rules).
+    `syncBRAM`/`combLUT` memories with `rEn`, hierarchical submodule instances, and guarded atomic rules).
     Returns `(nextState, outputEnv)`. -/
 def stepModule (fuel : Nat) (lookupMod : String → Option HModule)
     (m : HModule) (st : ModState) (inEnv : HEnv) : ModState × HEnv :=
@@ -235,23 +278,30 @@ def stepModule (fuel : Nat) (lookupMod : String → Option HModule)
     env.setVal (t := o.ty) o.name (o.expr.eval readEnv)) HEnv.empty
   -- 8. Next register state via priority-ordered guarded atomic rules
   let nextRegs : HEnv := m.rules.foldl (stepRule readEnv) st.regs
-  -- 9. Next memory state (read-first sync latch update + synchronous write)
+  -- 9. Next memory state (read-first sync latch update gated by `rEn` + synchronous write)
   let nextMems : String → MemRuntime := fun memName =>
     match m.mems.find? (fun (mem : MemDecl) => mem.name == memName) with
     | some mem =>
       let cur := st.mems memName
       let depth := 2 ^ mem.addrWidth
       let rAddr := (mem.rAddr.eval readEnv).toNat % depth
+      let rEn   := mem.rEn.eval readEnv
       let wEn   := mem.wEn.eval readEnv
       let wAddr := (mem.wAddr.eval readEnv).toNat % depth
       let wData := (mem.wData.eval readEnv).toNat
       let nextData :=
         if wEn then (fun a => if a == wAddr then wData else cur.data a)
         else cur.data
-      let nextLatch := cur.data rAddr
+      let nextLatch := if rEn then cur.data rAddr else cur.syncLatch
       { data := nextData, syncLatch := nextLatch }
     | none => st.mems memName
   (.mk nextRegs nextMems nextChildren, outEnv)
+
+/-- Evaluate all `HAssert`s of a module in the given combinational environment;
+    returns list of failing assertion messages (empty = all passed). -/
+def checkModuleAsserts (m : HModule) (readEnv : HEnv) : List String :=
+  m.asserts.filterMap fun a =>
+    if a.cond.eval readEnv then none else some s!"{m.name}.{a.name}: {a.msg}"
 
 /-- Run a single standalone module over a list of per-cycle input environments. -/
 def runModule (m : HModule) (inputs : List HEnv)
@@ -273,5 +323,13 @@ def runDesign (d : HDesign) (inputs : List HEnv) : List HEnv :=
   (inputs.foldl (fun (st, outs) inp =>
     let (st', out) := stepDesign d st inp
     (st', outs ++ [out])) (initSt, [])).2
+
+/-- Run a design and return the full trace of `(inEnv, outEnv, nextModState)` per cycle
+    (used by VCD waveform dumping and property checking). -/
+def traceDesign (d : HDesign) (inputs : List HEnv) : List (HEnv × HEnv × ModState) :=
+  let initSt := initDesignState d
+  (inputs.foldl (fun (st, tr) inp =>
+    let (st', out) := stepDesign d st inp
+    (st', tr ++ [(inp, out, st')])) (initSt, [])).2
 
 end LambdaHDL

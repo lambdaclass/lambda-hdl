@@ -1,20 +1,24 @@
 import LambdaHDL
 import LambdaHDL.Backend.FIRRTL
 import LambdaHDL.Backend.Verilog
+import LambdaHDL.Backend.CppSim
+import LambdaHDL.Sim.VCD
+import LambdaHDL.Core.Check
+import LambdaHDL.StdLib
 import LambdaHDL.Examples.Showcase
 
 /-!
-# LambdaHDL Hardware Generator & Reference Oracle (`lambda-hdl-gen`)
+# LambdaHDL v0.2 Hardware Generator & Reference Oracle (`lambda-hdl-gen`)
 
-Emits:
+Emits AND statically validates (`LambdaHDL.Check.checkDesign`):
 1. FIRRTL 4.0 circuits (`gen/<Design>.fir`) for CIRCT `firtool`
 2. Direct hierarchical SystemVerilog (`gen/<Design>.sv`)
-3. Exact Lean-evaluated golden C++ test vectors (`gen/golden_vectors.h`)
-   produced by `LambdaHDL.runDesign`, so Verilator verifies every cycle bit-for-bit
-   against Lean's formal denotational semantics!
+3. Standalone Native C++17 cycle-accurate simulators (`gen/Sim_<Design>.hpp`)
+4. Pure Lean VCD waveforms (`gen/<Design>.vcd`) via `LambdaHDL.Sim.VCD`
+5. Exact Lean-evaluated golden C++ test vectors (`gen/golden_vectors.h`)
 -/
 
-open LambdaHDL LambdaHDL.Examples
+open LambdaHDL LambdaHDL.Examples LambdaHDL.StdLib
 
 private def mkVec4 (v0 v1 v2 v3 : Nat) : Fin 4 → BitVec 32 := fun i =>
   match i.val with
@@ -23,17 +27,26 @@ private def mkVec4 (v0 v1 v2 v3 : Nat) : Fin 4 → BitVec 32 := fun i =>
   | 2 => BitVec.ofNat 32 v2
   | _ => BitVec.ofNat 32 v3
 
-/-- Generate golden reference C++ header for Verilator bit-for-bit verification. -/
-private def buildGoldenHeader : String :=
-  -- 1. PipelinedMAC4 test sequence (10 cycles including negative/ReLU cases)
+private def skidBuffer32Design : HDesign :=
+  { top := "SkidBuffer32", modules := [skidBuffer "SkidBuffer32" (.bv 32)] }
+
+private def rrArbiter4Design : HDesign :=
+  { top := "RRArbiter4", modules := [rrArbiter4 "RRArbiter4"] }
+
+private def cdcSync2FFDesign : HDesign :=
+  { top := "CDCSync2FF", modules := [cdcSync2FF "CDCSync2FF" 8] }
+
+/-- Generate golden reference C++ header + VCD inputs. -/
+private def buildGoldenAndVCD : String × List HEnv :=
+  -- 1. PipelinedMAC4 test sequence
   let macInputsRaw : List (UInt32 × UInt32 × UInt32) := [
-    (3, 4, 5),            -- 3*4+5 = 17 -> ReLU 17 -> 17 + 4 = 21
-    (10, 20, 30),         -- 230 -> 230 + 57 = 287
-    (0xFFFFFFFE, 1, 0),   -- -2 * 1 + 0 = -2 -> ReLU 0 -> 0
-    (100, 50, 0xFFFFFCE0),-- 5000 - 800 = 4200 -> 4200 + 1050 = 5250
-    (7, 8, 9),            -- 65 -> 65 + 16 = 81
-    (0, 0, 0xFFFFFFFF),   -- -1 -> ReLU 0 -> 0
-    (123, 456, 789),      -- 56877 -> 56877 + 14219 = 71096
+    (3, 4, 5),
+    (10, 20, 30),
+    (0xFFFFFFFE, 1, 0),
+    (100, 50, 0xFFFFFCE0),
+    (7, 8, 9),
+    (0, 0, 0xFFFFFFFF),
+    (123, 456, 789),
     (0, 0, 0),
     (0, 0, 0),
     (0, 0, 0)
@@ -48,21 +61,21 @@ private def buildGoldenHeader : String :=
     let outVal := (o.lookup (.bv 32) "out").toNat
     s!"  \{{a.toNat}u, {b.toNat}u, {c.toNat}u, {outVal}u},"
 
-  -- 2. GuardedFIFO4 test sequence (push to full, overflow attempt, simultaneous push+pop, drain, underflow attempt)
+  -- 2. GuardedFIFO4 test sequence
   let fifoInputsRaw : List (Bool × UInt32 × Bool) := [
-    (true,  0x11111111, false), -- push #1 (occ 0->1)
-    (true,  0x22222222, false), -- push #2 (occ 1->2)
-    (true,  0x33333333, false), -- push #3 (occ 2->3)
-    (true,  0x44444444, false), -- push #4 (occ 3->4, now full)
-    (true,  0xDEADBEEF, false), -- full: push ignored! (occ 4->4)
-    (true,  0x55555555, true),  -- full: enq_ready=0 so only pop fires! (occ 4->3)
-    (true,  0x55555555, true),  -- not full & not empty: simultaneous push+pop! (occ 3->3)
-    (false, 0,          true),  -- pop (occ 3->2)
-    (false, 0,          true),  -- pop (occ 2->1)
-    (false, 0,          true),  -- pop (occ 1->0)
-    (false, 0,          true),  -- empty: pop ignored! (occ 0->0)
-    (true,  0xCAFEBABE, false), -- push after empty (occ 0->1)
-    (false, 0,          true)   -- pop 0xCAFEBABE (occ 1->0)
+    (true,  0x11111111, false),
+    (true,  0x22222222, false),
+    (true,  0x33333333, false),
+    (true,  0x44444444, false),
+    (true,  0xDEADBEEF, false),
+    (true,  0x55555555, true),
+    (true,  0x55555555, true),
+    (false, 0,          true),
+    (false, 0,          true),
+    (false, 0,          true),
+    (false, 0,          true),
+    (true,  0xCAFEBABE, false),
+    (false, 0,          true)
   ]
   let fifoEnvs := fifoInputsRaw.map fun (ev, ed, dr) =>
     HEnv.empty
@@ -77,17 +90,16 @@ private def buildGoldenHeader : String :=
     let occ := (o.lookup (.bv 3) "occ").toNat
     s!"  \{{if ev then 1 else 0}, {ed.toNat}u, {if dr then 1 else 0}, {er}, {dv}, {dd}u, {occ}u},"
 
-  -- 3. SyncBRAM256 test sequence (write several addresses, then read back with 1-cycle sync latency)
-  --    Note: avoid same-cycle same-address read-during-write so undefined/old match identically.
+  -- 3. SyncBRAM256 test sequence
   let bramInputsRaw : List (UInt32 × Bool × UInt32 × UInt32) := [
-    (0,   true,  10,  0x10101010), -- write addr 10
-    (0,   true,  42,  0x42424242), -- write addr 42
-    (0,   true,  255, 0xFF00AA55), -- write addr 255
-    (10,  false, 0,   0),          -- issue read addr 10 -> r_data valid next cycle
-    (42,  false, 0,   0),          -- r_data = 0x10101010, issue read addr 42
-    (255, true,  10,  0x99887766), -- r_data = 0x42424242, issue read addr 255, overwrite addr 10
-    (10,  false, 0,   0),          -- r_data = 0xFF00AA55, issue read addr 10
-    (0,   false, 0,   0)           -- r_data = 0x99887766
+    (0,   true,  10,  0x10101010),
+    (0,   true,  42,  0x42424242),
+    (0,   true,  255, 0xFF00AA55),
+    (10,  false, 0,   0),
+    (42,  false, 0,   0),
+    (255, true,  10,  0x99887766),
+    (10,  false, 0,   0),
+    (0,   false, 0,   0)
   ]
   let bramEnvs := bramInputsRaw.map fun (ra, we, wa, wd) =>
     HEnv.empty
@@ -100,12 +112,12 @@ private def buildGoldenHeader : String :=
     let rd := (o.lookup (.bv 32) "r_data").toNat
     s!"  \{{ra.toNat}u, {if we then 1 else 0}, {wa.toNat}u, {wd.toNat}u, {rd}u},"
 
-  -- 4. DualCoreTop test sequence (hierarchical dual Vec4 MAC cores)
+  -- 4. DualCoreTop test sequence
   let dualInputsRaw : List ((List Nat) × (List Nat) × (List Nat) × (List Nat) × Bool × Bool) := [
     ([1, 2, 3, 4],     [5, 6, 7, 8],   [2, 2, 2, 2],   [10, 20, 30, 40], true,  false),
     ([10, 0, 5, 1],    [3, 9, 2, 7],   [1, 1, 1, 1],   [100, 200, 300, 400], true, false),
-    ([4, 4, 4, 4],     [1, 2, 3, 4],   [3, 5, 7, 9],   [2, 2, 2, 2],     false, false), -- hold
-    ([9, 8, 7, 6],     [1, 1, 1, 1],   [5, 5, 5, 5],   [4, 4, 4, 4],     true,  true),  -- clear
+    ([4, 4, 4, 4],     [1, 2, 3, 4],   [3, 5, 7, 9],   [2, 2, 2, 2],     false, false),
+    ([9, 8, 7, 6],     [1, 1, 1, 1],   [5, 5, 5, 5],   [4, 4, 4, 4],     true,  true),
     ([7, 3, 2, 1],     [2, 4, 6, 8],   [10, 10, 10, 10], [1, 2, 3, 4],   true,  false),
     ([0, 0, 0, 0],     [0, 0, 0, 0],   [0, 0, 0, 0],   [0, 0, 0, 0],     false, false)
   ]
@@ -128,8 +140,50 @@ private def buildGoldenHeader : String :=
     let fmt4 (xs : List Nat) := s!"\{{xs.getD 0 0}u, {xs.getD 1 0}u, {xs.getD 2 0}u, {xs.getD 3 0}u}"
     s!"  \{{fmt4 a0}, {fmt4 w0}, {fmt4 a1}, {fmt4 w1}, {if en then 1 else 0}, {if clr then 1 else 0}, {c0}u, {c1}u, {ta}u, {td}u},"
 
-  String.intercalate "\n" [
-    "// Auto-generated by LambdaHDL (`lambda-hdl-gen`) from Lean's exact executable semantics (`LambdaHDL.runDesign`).",
+  -- 5. SkidBuffer32 test sequence (backpressure + zero-bubble streaming)
+  let skidInputsRaw : List (Bool × UInt32 × Bool) := [
+    (true,  0xAAAA0001, true),  -- accept 1 into out
+    (true,  0xAAAA0002, false), -- stall out! capture 2 into skid
+    (true,  0xAAAA0003, false), -- in_ready=0, hold
+    (true,  0xAAAA0003, true),  -- drain 1, refill out from skid (2), in_ready=0
+    (true,  0xAAAA0003, true),  -- drain 2, pass 3 straight into out
+    (false, 0,          true),  -- drain 3 -> empty
+    (false, 0,          true)   -- idle
+  ]
+  let skidEnvs := skidInputsRaw.map fun (iv, id, ordy) =>
+    HEnv.empty
+      |>.setBit "in_valid" iv
+      |>.setBV (w := 32) "in_data" (BitVec.ofNat 32 id.toNat)
+      |>.setBit "out_ready" ordy
+  let skidOuts := runDesign skidBuffer32Design skidEnvs
+  let skidLines := (skidInputsRaw.zip skidOuts).map fun ((iv, id, ordy), o) =>
+    let ir := if o.lookup .bit "in_ready" then 1 else 0
+    let ov := if o.lookup .bit "out_valid" then 1 else 0
+    let od := (o.lookup (.bv 32) "out_data").toNat
+    s!"  \{{if iv then 1 else 0}, {id.toNat}u, {if ordy then 1 else 0}, {ir}, {ov}, {od}u},"
+
+  -- 6. RRArbiter4 test sequence (fair round-robin rotation under full contention)
+  let arbInputsRaw : List (UInt32 × Bool) := [
+    (0b1111, true), -- grant 0, rr->1
+    (0b1111, true), -- grant 1, rr->2
+    (0b1111, true), -- grant 2, rr->3
+    (0b1111, true), -- grant 3, rr->0
+    (0b1010, true), -- grant 1, rr->2
+    (0b1010, true), -- grant 3, rr->0
+    (0b0000, true)  -- no req -> grant_valid=0
+  ]
+  let arbEnvs := arbInputsRaw.map fun (req, en) =>
+    HEnv.empty
+      |>.setBV (w := 4) "req" (BitVec.ofNat 4 req.toNat)
+      |>.setBit "gnt_en" en
+  let arbOuts := runDesign rrArbiter4Design arbEnvs
+  let arbLines := (arbInputsRaw.zip arbOuts).map fun ((req, en), o) =>
+    let gv := if o.lookup .bit "grant_valid" then 1 else 0
+    let gi := (o.lookup (.bv 2) "grant_id").toNat
+    s!"  \{{req.toNat}u, {if en then 1 else 0}, {gv}, {gi}u},"
+
+  let hdr := String.intercalate "\n" [
+    "// Auto-generated by LambdaHDL v0.2 (`lambda-hdl-gen`) from Lean's exact executable semantics.",
     "#pragma once",
     "#include <cstdint>",
     "",
@@ -152,8 +206,19 @@ private def buildGoldenHeader : String :=
     "static const DualVec kDualVectors[] = {",
     String.intercalate "\n" dualLines,
     "};",
+    "",
+    "struct SkidVec { uint8_t in_valid; uint32_t in_data; uint8_t out_ready; uint8_t exp_in_ready; uint8_t exp_out_valid; uint32_t exp_out_data; };",
+    "static const SkidVec kSkidVectors[] = {",
+    String.intercalate "\n" skidLines,
+    "};",
+    "",
+    "struct ArbVec { uint8_t req; uint8_t gnt_en; uint8_t exp_grant_valid; uint8_t exp_grant_id; };",
+    "static const ArbVec kArbVectors[] = {",
+    String.intercalate "\n" arbLines,
+    "};",
     ""
   ]
+  (hdr, fifoEnvs)
 
 def main : IO Unit := do
   let outDir : System.FilePath := "gen"
@@ -163,18 +228,29 @@ def main : IO Unit := do
     pipelinedMAC4Design,
     guardedFIFO4Design,
     syncBRAM256Design,
-    dualCoreTopDesign
+    dualCoreTopDesign,
+    skidBuffer32Design,
+    rrArbiter4Design,
+    cdcSync2FFDesign
   ]
 
   for d in designs do
+    -- 1. Static well-formedness & acyclicity check BEFORE codegen!
+    match LambdaHDL.Check.checkDesign d with
+    | .error err =>
+      throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for {d.top}: {err}"
+    | .ok () => pure ()
+
+    -- 2. Emit FIRRTL 4.0, Direct SystemVerilog, AND Standalone C++17 Simulator!
     let firPath := outDir / s!"{d.top}.fir"
     let svPath  := outDir / s!"{d.top}.sv"
-    let firText := LambdaHDL.Backend.FIRRTL.emitDesign d
-    let svText  := LambdaHDL.Backend.Verilog.emitDesign d
-    IO.FS.writeFile firPath firText
-    IO.FS.writeFile svPath svText
-    IO.println s!"[lambda-hdl-gen] Generated {firPath} and {svPath} ({d.modules.length} module(s))"
+    let cppPath := outDir / s!"Sim_{d.top}.hpp"
+    IO.FS.writeFile firPath (LambdaHDL.Backend.FIRRTL.emitDesign d)
+    IO.FS.writeFile svPath  (LambdaHDL.Backend.Verilog.emitDesign d)
+    IO.FS.writeFile cppPath (LambdaHDL.Backend.CppSim.emitDesign d)
+    IO.println s!"[lambda-hdl-gen] Checked & emitted {d.top}: .fir + .sv + Sim_{d.top}.hpp ({d.modules.length} module(s))"
 
-  let goldenPath := outDir / "golden_vectors.h"
-  IO.FS.writeFile goldenPath buildGoldenHeader
-  IO.println s!"[lambda-hdl-gen] Generated Lean reference oracle vectors -> {goldenPath}"
+  let (goldenHdr, fifoEnvs) := buildGoldenAndVCD
+  IO.FS.writeFile (outDir / "golden_vectors.h") goldenHdr
+  IO.FS.writeFile (outDir / "GuardedFIFO4.vcd") (LambdaHDL.Sim.VCD.dumpVCD guardedFIFO4Design fifoEnvs)
+  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + Pure Lean VCD waveform (gen/GuardedFIFO4.vcd)"

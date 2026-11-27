@@ -6,7 +6,8 @@ Clean-sheet, deeply-embedded hardware types in Lean 4:
 - `bv w`: `w`-bit unsigned/signed bitvector (`BitVec w`)
 - `vec n el`: first-class fixed-size hardware vector (`Fin n → el.denote`)
 - Explicit `MemKind` (`syncBRAM` for true FPGA Block RAM vs. `combLUT` for distributed LUTRAM)
-- Typed `ReadyValid` stream specification
+- Explicit `ClockDomain` configuration (clock name + reset polarity)
+- Typed `ReadyValidSpec` stream specification
 -/
 
 namespace LambdaHDL
@@ -51,6 +52,15 @@ def toSVScalar : HType → String
   | .vec _ el  => el.toSVScalar
 
 end HType
+
+/-- Explicit clock/reset domain descriptor (prevents cross-domain confusion). -/
+structure ClockDomain where
+  name            : String := "sys"
+  resetActiveHigh : Bool   := true
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Default synchronous active-high reset domain. -/
+def ClockDomain.default : ClockDomain := {}
 
 /-- Explicit memory classification in the type system:
     - `syncBRAM`: 1-cycle synchronous read -> infers true FPGA `RAMB18E1`/`RAMB36E1` Block RAM!

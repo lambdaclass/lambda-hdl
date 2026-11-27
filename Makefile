@@ -1,8 +1,8 @@
-.PHONY: all build gen firtool verilator audit yosys clean
+.PHONY: all build gen firtool cppsim verilator audit yosys clean
 
-DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop
+DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop SkidBuffer32 RRArbiter4
 
-all: build gen firtool verilator audit
+all: build gen firtool cppsim verilator audit
 
 build:
 	lake build
@@ -12,11 +12,17 @@ gen: build
 	lake exe lambda-hdl-gen
 
 firtool: gen
-	for d in $(DESIGNS); do \
-	  firtool --format=fir --disable-all-randomization --strip-debug-info gen/$$d.fir -o gen/$${d}_firtool.sv; \
+	set -e; for d in $(DESIGNS) CDCSync2FF; do \
+	  firtool --format=fir --disable-all-randomization --strip-debug-info --verification-flavor=if-else-fatal gen/$$d.fir -o gen/$${d}_firtool.sv; \
 	done
 	@echo "=== Checking true hierarchy in gen/DualCoreTop_firtool.sv ==="
 	@grep -nE "^module |VecMACCore u_core" gen/DualCoreTop_firtool.sv
+
+cppsim: gen
+	@echo "=== Native C++17 Simulator Backend ==="
+	mkdir -p sim/obj_cppsim
+	c++ -O2 -std=c++17 sim/tb_cppsim.cpp -o sim/obj_cppsim/run_cppsim
+	./sim/obj_cppsim/run_cppsim
 
 verilator: firtool
 	@echo "=== Verilator Flow A: CIRCT firtool SystemVerilog ==="
@@ -26,7 +32,8 @@ verilator: firtool
 	done
 	c++ -O2 -std=c++17 \
 	  -I$$(verilator -getenv VERILATOR_ROOT)/include -I$$(verilator -getenv VERILATOR_ROOT)/include/vltstd \
-	  -Isim/obj_firtool_PipelinedMAC4 -Isim/obj_firtool_GuardedFIFO4 -Isim/obj_firtool_SyncBRAM256 -Isim/obj_firtool_DualCoreTop \
+	  -Isim/obj_firtool_PipelinedMAC4 -Isim/obj_firtool_GuardedFIFO4 -Isim/obj_firtool_SyncBRAM256 \
+	  -Isim/obj_firtool_DualCoreTop -Isim/obj_firtool_SkidBuffer32 -Isim/obj_firtool_RRArbiter4 \
 	  sim/tb_showcase.cpp \
 	  $$(verilator -getenv VERILATOR_ROOT)/include/verilated.cpp \
 	  $$(verilator -getenv VERILATOR_ROOT)/include/verilated_threads.cpp \
@@ -34,6 +41,8 @@ verilator: firtool
 	  sim/obj_firtool_GuardedFIFO4/VGuardedFIFO4__ALL.a \
 	  sim/obj_firtool_SyncBRAM256/VSyncBRAM256__ALL.a \
 	  sim/obj_firtool_DualCoreTop/VDualCoreTop__ALL.a \
+	  sim/obj_firtool_SkidBuffer32/VSkidBuffer32__ALL.a \
+	  sim/obj_firtool_RRArbiter4/VRRArbiter4__ALL.a \
 	  -pthread -o sim/obj_firtool_DualCoreTop/run_firtool
 	./sim/obj_firtool_DualCoreTop/run_firtool
 	@echo "=== Verilator Flow B: Direct Standalone SystemVerilog ==="
@@ -43,7 +52,8 @@ verilator: firtool
 	done
 	c++ -O2 -std=c++17 \
 	  -I$$(verilator -getenv VERILATOR_ROOT)/include -I$$(verilator -getenv VERILATOR_ROOT)/include/vltstd \
-	  -Isim/obj_direct_PipelinedMAC4 -Isim/obj_direct_GuardedFIFO4 -Isim/obj_direct_SyncBRAM256 -Isim/obj_direct_DualCoreTop \
+	  -Isim/obj_direct_PipelinedMAC4 -Isim/obj_direct_GuardedFIFO4 -Isim/obj_direct_SyncBRAM256 \
+	  -Isim/obj_direct_DualCoreTop -Isim/obj_direct_SkidBuffer32 -Isim/obj_direct_RRArbiter4 \
 	  sim/tb_showcase.cpp \
 	  $$(verilator -getenv VERILATOR_ROOT)/include/verilated.cpp \
 	  $$(verilator -getenv VERILATOR_ROOT)/include/verilated_threads.cpp \
@@ -51,6 +61,8 @@ verilator: firtool
 	  sim/obj_direct_GuardedFIFO4/VGuardedFIFO4__ALL.a \
 	  sim/obj_direct_SyncBRAM256/VSyncBRAM256__ALL.a \
 	  sim/obj_direct_DualCoreTop/VDualCoreTop__ALL.a \
+	  sim/obj_direct_SkidBuffer32/VSkidBuffer32__ALL.a \
+	  sim/obj_direct_RRArbiter4/VRRArbiter4__ALL.a \
 	  -pthread -o sim/obj_direct_DualCoreTop/run_direct
 	./sim/obj_direct_DualCoreTop/run_direct
 
@@ -58,8 +70,9 @@ audit: build
 	lake env lean LambdaHDL/Proofs/Audit.lean
 
 yosys: firtool
-	yosys -p "read_verilog -sv gen/SyncBRAM256.sv; synth_xilinx -top SyncBRAM256 -family xc7; stat" | awk '/=== SyncBRAM256 ===/,/Estimated number/'
-	yosys -p "read_verilog -sv gen/DualCoreTop_firtool.sv; synth_xilinx -top DualCoreTop -family xc7; stat" | awk '/=== DualCoreTop ===/,/Estimated number/'
+	yosys -p "read_verilog -sv -DSYNTHESIS gen/SyncBRAM256.sv; synth_xilinx -top SyncBRAM256 -family xc7; stat" | awk '/=== SyncBRAM256 ===/,/Estimated number/'
+	yosys -p "read_verilog -sv -DSYNTHESIS gen/DualCoreTop_firtool.sv; synth_xilinx -top DualCoreTop -family xc7; stat" | awk '/=== DualCoreTop ===/,/Estimated number/'
+	yosys -p "read_verilog -sv -DSYNTHESIS gen/SkidBuffer32.sv; synth_xilinx -top SkidBuffer32 -family xc7; stat" | awk '/=== SkidBuffer32 ===/,/Estimated number/'
 
 clean:
 	rm -rf gen sim/obj_*

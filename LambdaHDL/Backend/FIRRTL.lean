@@ -197,16 +197,25 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
     for mem in m.mems do
       let depth := 2 ^ mem.addrWidth
       let rLat := match mem.kind with | .syncBRAM => 1 | .combLUT => 0
+      let dw := max mem.dataWidth 1
       emitStmt s!"    mem {mem.name} :"
-      emitStmt s!"      data-type => UInt<{max mem.dataWidth 1}>"
+      emitStmt s!"      data-type => UInt<{dw}>"
       emitStmt s!"      depth => {depth}"
       emitStmt s!"      read-latency => {rLat}"
       emitStmt s!"      write-latency => 1"
       emitStmt s!"      reader => r"
       emitStmt s!"      writer => w"
       emitStmt s!"      read-under-write => undefined"
-      emitStmt s!"    wire {mem.name}_rdata : UInt<{max mem.dataWidth 1}>"
-      emitStmt s!"    connect {mem.name}_rdata, {mem.name}.r.data"
+      emitStmt s!"    wire {mem.name}_rdata : UInt<{dw}>"
+      match mem.kind, mem.rEn.opt with
+      | .syncBRAM, .litBit true =>
+        emitStmt s!"    connect {mem.name}_rdata, {mem.name}.r.data"
+      | .syncBRAM, _ =>
+        emitStmt s!"    regreset {mem.name}_rhold : UInt<{dw}>, clock, reset, UInt<{dw}>(0)"
+        emitStmt s!"    regreset {mem.name}_ren_q : UInt<1>, clock, reset, UInt<1>(0)"
+        emitStmt s!"    connect {mem.name}_rdata, mux({mem.name}_ren_q, {mem.name}.r.data, {mem.name}_rhold)"
+      | .combLUT, _ =>
+        emitStmt s!"    connect {mem.name}_rdata, {mem.name}.r.data"
 
     -- 3. Pre-declare local wires so expressions can reference them cleanly
     for w in m.wires do
@@ -240,6 +249,14 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
       emitStmt s!"    connect {mem.name}.r.clk, clock"
       emitStmt s!"    connect {mem.name}.r.en, UInt<1>(1)"
       emitStmt s!"    connect {mem.name}.r.addr, {rAddrStr}"
+      match mem.kind, mem.rEn.opt with
+      | .syncBRAM, .litBit true => pure ()
+      | .syncBRAM, rEnOpt =>
+        let rEnStr ← emitExpr "    " rEnOpt
+        emitStmt s!"    connect {mem.name}_ren_q, {rEnStr}"
+        emitStmt s!"    when {mem.name}_ren_q :"
+        emitStmt s!"      connect {mem.name}_rhold, {mem.name}.r.data"
+      | .combLUT, _ => pure ()
       emitStmt s!"    connect {mem.name}.w.clk, clock"
       emitStmt s!"    connect {mem.name}.w.en, {wEnStr}"
       emitStmt s!"    connect {mem.name}.w.mask, UInt<1>(1)"
@@ -277,7 +294,12 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
             let modIdx := emitModIdx n idxW idxStr
             emitStmt s!"      connect {rName}[{modIdx}], {valStr}"
 
-    -- 9. Module output assignments
+    -- 9. Synchronous formal assertions (`HAssert`)
+    for a in m.asserts do
+      let condStr ← emitExpr "    " a.cond.opt
+      emitStmt s!"    assert(clock, {condStr}, not(reset), \"{a.msg}\") : {a.name}"
+
+    -- 10. Module output assignments
     for o in m.outputs do
       let exprStr ← emitExpr "    " o.expr.opt
       emitStmt s!"    connect {o.name}, {exprStr}"

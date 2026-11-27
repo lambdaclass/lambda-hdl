@@ -8,8 +8,9 @@ with:
 - Zero `MetaM` scraping of `Lean.Expr`
 - Total, transparent denotational semantics `HExpr.eval`
 - First-class `Vec n` hardware arrays (`vecLit`, `vecGet`, `vecIdx`)
-- Ergonomic Lean operator overloads (`+`, `-`, `*`, `&&&`, `|||`, `^^^`, `~~~`, `===`, `<<<`, `>>>`, `++`)
-- Verified peephole optimizer `HExpr.opt` (proved sound unconditionally in `LambdaHDL.Proofs.Soundness`!)
+- Ergonomic Lean operator overloads (`+`, `-`, `*`, `&&&`, `|||`, `^^^`, `~~~`, `===`, `=/=`, `<<<`, `>>>`, `++`)
+- Verified algebraic + constant-folding peephole optimizer `HExpr.opt`
+  (proved sound unconditionally in `LambdaHDL.Proofs.Soundness`!)
 -/
 
 namespace LambdaHDL
@@ -126,6 +127,37 @@ def eval (env : HEnv) : {t : HType} → HExpr t → t.denote
   | _, .vecGet v i     => (v.eval env) i
   | _, .vecIdx hn v ix => (v.eval env) ⟨(ix.eval env).toNat % _, Nat.mod_lt _ hn⟩
 
+/-- Collect all `(name, HType)` references appearing inside an `HExpr` (for static checking). -/
+def freeRefs : {t : HType} → HExpr t → List (String × HType)
+  | _, .litBit _       => []
+  | _, .litBV _        => []
+  | t, .ref _ name     => [(name, t)]
+  | _, .bNot a         => a.freeRefs
+  | _, .bAnd a b       => a.freeRefs ++ b.freeRefs
+  | _, .bOr  a b       => a.freeRefs ++ b.freeRefs
+  | _, .bXor a b       => a.freeRefs ++ b.freeRefs
+  | _, .bvAdd a b      => a.freeRefs ++ b.freeRefs
+  | _, .bvSub a b      => a.freeRefs ++ b.freeRefs
+  | _, .bvMul a b      => a.freeRefs ++ b.freeRefs
+  | _, .bvAnd a b      => a.freeRefs ++ b.freeRefs
+  | _, .bvOr  a b      => a.freeRefs ++ b.freeRefs
+  | _, .bvXor a b      => a.freeRefs ++ b.freeRefs
+  | _, .bvNot a        => a.freeRefs
+  | _, .bvShl a sh     => a.freeRefs ++ sh.freeRefs
+  | _, .bvShr a sh     => a.freeRefs ++ sh.freeRefs
+  | _, .bvAshr a sh    => a.freeRefs ++ sh.freeRefs
+  | _, .bvEq  a b      => a.freeRefs ++ b.freeRefs
+  | _, .bvUlt a b      => a.freeRefs ++ b.freeRefs
+  | _, .bvSlt a b      => a.freeRefs ++ b.freeRefs
+  | _, .bvSlice a _ _  => a.freeRefs
+  | _, .bvCat hi lo    => hi.freeRefs ++ lo.freeRefs
+  | _, .bvZext a _     => a.freeRefs
+  | _, .bvSext a _     => a.freeRefs
+  | _, .mux c tV fV    => c.freeRefs ++ tV.freeRefs ++ fV.freeRefs
+  | _, .vecLit (n := n) elems => (List.finRange n).flatMap fun i => (elems i).freeRefs
+  | _, .vecGet v _     => v.freeRefs
+  | _, .vecIdx _ v ix  => v.freeRefs ++ ix.freeRefs
+
 -- Ergonomic DSL operators
 instance {w : Nat} : Add (HExpr (.bv w)) := ⟨.bvAdd⟩
 instance {w : Nat} : Sub (HExpr (.bv w)) := ⟨.bvSub⟩
@@ -140,6 +172,7 @@ instance : XorOp (HExpr .bit) := ⟨.bXor⟩
 instance : Complement (HExpr .bit) := ⟨.bNot⟩
 
 scoped infix:50 " === " => HExpr.bvEq
+scoped infix:50 " =/= " => fun a b => HExpr.bNot (HExpr.bvEq a b)
 scoped infixl:75 " <<< " => HExpr.bvShl
 scoped infixl:75 " >>> " => HExpr.bvShr
 scoped infixr:65 " ++ "  => HExpr.bvCat
@@ -148,7 +181,16 @@ abbrev bitRef (name : String) : HExpr .bit := .ref .bit name
 abbrev bvRef (w : Nat) (name : String) : HExpr (.bv w) := .ref (.bv w) name
 abbrev vecRef (n : Nat) (el : HType) (name : String) : HExpr (.vec n el) := .ref (.vec n el) name
 
-/-- Priority multiplexer chain (`condList` checked first-match-wins, falling back to `defaultVal`). -/
+/-- Derived bitvector comparisons & helpers. -/
+def bvNeq {w : Nat} (a b : HExpr (.bv w)) : HExpr .bit := .bNot (.bvEq a b)
+def bvUle {w : Nat} (a b : HExpr (.bv w)) : HExpr .bit := .bNot (.bvUlt b a)
+def bvUge {w : Nat} (a b : HExpr (.bv w)) : HExpr .bit := .bNot (.bvUlt a b)
+def bvSle {w : Nat} (a b : HExpr (.bv w)) : HExpr .bit := .bNot (.bvSlt b a)
+def bvRedOr {w : Nat} (a : HExpr (.bv w)) : HExpr .bit := .bNot (.bvEq a (.litBV (BitVec.ofNat w 0)))
+def bvBit {w : Nat} (a : HExpr (.bv w)) (i : Nat) : HExpr .bit := .bvEq (.bvSlice a i 1) (.litBV (1#1))
+def bitToBV1 (b : HExpr .bit) : HExpr (.bv 1) := .mux b (.litBV (1#1)) (.litBV (0#1))
+
+/-- Priority multiplexer chain (`cases` checked first-match-wins, falling back to `defaultVal`). -/
 def priorityMux {t : HType} (cases : List (HExpr .bit × HExpr t)) (defaultVal : HExpr t) : HExpr t :=
   cases.foldr (fun (c, v) acc => .mux c v acc) defaultVal
 
@@ -157,6 +199,8 @@ def mux4 {t : HType} (sel : HExpr (.bv 2)) (x0 x1 x2 x3 : HExpr t) : HExpr t :=
   .mux (sel === .litBV (0#2)) x0
     (.mux (sel === .litBV (1#2)) x1
       (.mux (sel === .litBV (2#2)) x2 x3))
+
+/-! ## Verified Peephole & Algebraic Optimizer (`HExpr.opt`) -/
 
 /-- Verified peephole combinator for Boolean NOT. -/
 def optBNot : HExpr .bit → HExpr .bit
@@ -186,28 +230,98 @@ def optBOr (a b : HExpr .bit) : HExpr .bit :=
     | .litBit false => a
     | _             => .bOr a b
 
+/-- Verified peephole combinator for Boolean XOR. -/
+def optBXor (a b : HExpr .bit) : HExpr .bit :=
+  match a with
+  | .litBit false => b
+  | .litBit true  => optBNot b
+  | _ =>
+    match b with
+    | .litBit false => a
+    | .litBit true  => optBNot a
+    | _             => .bXor a b
+
 /-- Extract a constant bitvector literal if present. -/
 def asLitBV? : {w : Nat} → HExpr (.bv w) → Option (BitVec w)
   | _, .litBV v => some v
   | _, _        => none
 
-/-- Verified peephole combinator for bitvector ADD. -/
+/-- Verified peephole + algebraic identity combinator for bitvector ADD (`x+0=x`, `0+x=x`, const fold). -/
 def optBvAdd {w : Nat} (a b : HExpr (.bv w)) : HExpr (.bv w) :=
   match a.asLitBV?, b.asLitBV? with
   | some x, some y => .litBV (x + y)
-  | _, _           => .bvAdd a b
+  | some x, none   => if x == BitVec.ofNat w 0 then b else .bvAdd a b
+  | none,   some y => if y == BitVec.ofNat w 0 then a else .bvAdd a b
+  | none,   none   => .bvAdd a b
 
-/-- Verified peephole combinator for bitvector SUB. -/
+/-- Verified peephole + algebraic identity combinator for bitvector SUB (`x-0=x`, const fold). -/
 def optBvSub {w : Nat} (a b : HExpr (.bv w)) : HExpr (.bv w) :=
   match a.asLitBV?, b.asLitBV? with
   | some x, some y => .litBV (x - y)
-  | _, _           => .bvSub a b
+  | _,      some y => if y == BitVec.ofNat w 0 then a else .bvSub a b
+  | _,      none   => .bvSub a b
 
-/-- Verified peephole combinator for bitvector MUL. -/
+/-- Verified peephole + algebraic identity combinator for bitvector MUL (`x*0=0`, `x*1=x`, const fold). -/
 def optBvMul {w : Nat} (a b : HExpr (.bv w)) : HExpr (.bv w) :=
   match a.asLitBV?, b.asLitBV? with
   | some x, some y => .litBV (x * y)
-  | _, _           => .bvMul a b
+  | some x, none   =>
+    if x == BitVec.ofNat w 0 then .litBV (BitVec.ofNat w 0)
+    else if x == BitVec.ofNat w 1 then b
+    else .bvMul a b
+  | none, some y   =>
+    if y == BitVec.ofNat w 0 then .litBV (BitVec.ofNat w 0)
+    else if y == BitVec.ofNat w 1 then a
+    else .bvMul a b
+  | none, none     => .bvMul a b
+
+/-- Verified peephole combinator for bitvector AND (`x&0=0`, const fold). -/
+def optBvAnd {w : Nat} (a b : HExpr (.bv w)) : HExpr (.bv w) :=
+  match a.asLitBV?, b.asLitBV? with
+  | some x, some y => .litBV (x &&& y)
+  | some x, none   => if x == BitVec.ofNat w 0 then .litBV (BitVec.ofNat w 0) else .bvAnd a b
+  | none,   some y => if y == BitVec.ofNat w 0 then .litBV (BitVec.ofNat w 0) else .bvAnd a b
+  | none,   none   => .bvAnd a b
+
+/-- Verified peephole combinator for bitvector OR (`x|0=x`, const fold). -/
+def optBvOr {w : Nat} (a b : HExpr (.bv w)) : HExpr (.bv w) :=
+  match a.asLitBV?, b.asLitBV? with
+  | some x, some y => .litBV (x ||| y)
+  | some x, none   => if x == BitVec.ofNat w 0 then b else .bvOr a b
+  | none,   some y => if y == BitVec.ofNat w 0 then a else .bvOr a b
+  | none,   none   => .bvOr a b
+
+/-- Verified peephole combinator for bitvector XOR (`x^0=x`, const fold). -/
+def optBvXor {w : Nat} (a b : HExpr (.bv w)) : HExpr (.bv w) :=
+  match a.asLitBV?, b.asLitBV? with
+  | some x, some y => .litBV (x ^^^ y)
+  | some x, none   => if x == BitVec.ofNat w 0 then b else .bvXor a b
+  | none,   some y => if y == BitVec.ofNat w 0 then a else .bvXor a b
+  | none,   none   => .bvXor a b
+
+/-- Verified peephole combinator for bitvector EQ (const fold). -/
+def optBvEq {w : Nat} (a b : HExpr (.bv w)) : HExpr .bit :=
+  match a.asLitBV?, b.asLitBV? with
+  | some x, some y => .litBit (x == y)
+  | _,      _      => .bvEq a b
+
+/-- Verified peephole combinator for bitvector SLICE (const fold). -/
+def optBvSlice {w : Nat} (a : HExpr (.bv w)) (lo len : Nat) : HExpr (.bv len) :=
+  match a.asLitBV? with
+  | some x => .litBV (BitVec.extractLsb' lo len x)
+  | none   => .bvSlice a lo len
+
+/-- Verified peephole combinator for bitvector ZEXT (const fold). -/
+def optBvZext {w : Nat} (a : HExpr (.bv w)) (outW : Nat) : HExpr (.bv outW) :=
+  match a.asLitBV? with
+  | some x => .litBV (BitVec.zeroExtend outW x)
+  | none   => .bvZext a outW
+
+/-- Verified peephole combinator for bitvector SEXT (const fold). -/
+def optBvSext {w : Nat} (a : HExpr (.bv w)) (outW : Nat) : HExpr (.bv outW) :=
+  match a.asLitBV? with
+  | some x => .litBV (BitVec.signExtend outW x)
+  | none   => .bvSext a outW
 
 /-- Verified peephole combinator for polymorphic MUX. -/
 def optMux {t : HType} (c : HExpr .bit) (tV fV : HExpr t) : HExpr t :=
@@ -222,9 +336,9 @@ def optVecGet {n : Nat} {el : HType} (v : HExpr (.vec n el)) (i : Fin n) : HExpr
   | .vecLit elems => elems i
   | _             => .vecGet v i
 
-/-- Verified peephole optimizer on `HExpr`:
-    constant folding, double negation elimination, Boolean identities,
-    dead-mux pruning, and static vector projection `vecGet (vecLit f) i → f i`. -/
+/-- Verified peephole + algebraic optimizer on `HExpr`:
+    constant folding, double negation elimination, Boolean & BitVec algebraic identities
+    (`+0`, `-0`, `*0`, `*1`, `&0`, `|0`, `^0`), dead-mux pruning, and static vector projection. -/
 def opt : {t : HType} → HExpr t → HExpr t
   | _, .litBit b       => .litBit b
   | _, .litBV v        => .litBV v
@@ -232,24 +346,24 @@ def opt : {t : HType} → HExpr t → HExpr t
   | _, .bNot a         => optBNot a.opt
   | _, .bAnd a b       => optBAnd a.opt b.opt
   | _, .bOr a b        => optBOr a.opt b.opt
-  | _, .bXor a b       => .bXor a.opt b.opt
+  | _, .bXor a b       => optBXor a.opt b.opt
   | _, .bvAdd a b      => optBvAdd a.opt b.opt
   | _, .bvSub a b      => optBvSub a.opt b.opt
   | _, .bvMul a b      => optBvMul a.opt b.opt
-  | _, .bvAnd a b      => .bvAnd a.opt b.opt
-  | _, .bvOr a b       => .bvOr a.opt b.opt
-  | _, .bvXor a b      => .bvXor a.opt b.opt
+  | _, .bvAnd a b      => optBvAnd a.opt b.opt
+  | _, .bvOr a b       => optBvOr a.opt b.opt
+  | _, .bvXor a b      => optBvXor a.opt b.opt
   | _, .bvNot a        => .bvNot a.opt
   | _, .bvShl a sh     => .bvShl a.opt sh.opt
   | _, .bvShr a sh     => .bvShr a.opt sh.opt
   | _, .bvAshr a sh    => .bvAshr a.opt sh.opt
-  | _, .bvEq a b       => .bvEq a.opt b.opt
+  | _, .bvEq a b       => optBvEq a.opt b.opt
   | _, .bvUlt a b      => .bvUlt a.opt b.opt
   | _, .bvSlt a b      => .bvSlt a.opt b.opt
-  | _, .bvSlice a lo l => .bvSlice a.opt lo l
+  | _, .bvSlice a lo l => optBvSlice a.opt lo l
   | _, .bvCat hi lo    => .bvCat hi.opt lo.opt
-  | _, .bvZext a ow    => .bvZext a.opt ow
-  | _, .bvSext a ow    => .bvSext a.opt ow
+  | _, .bvZext a ow    => optBvZext a.opt ow
+  | _, .bvSext a ow    => optBvSext a.opt ow
   | _, .mux c tV fV    => optMux c.opt tV.opt fV.opt
   | _, .vecLit elems   => .vecLit (fun i => (elems i).opt)
   | _, .vecGet v i     => optVecGet v.opt i

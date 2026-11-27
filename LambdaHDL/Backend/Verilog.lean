@@ -285,6 +285,7 @@ def emitModule (m : HModule) : String :=
     -- 7. Memory read/write logic
     for mem in m.mems do
       let rAddrStr ← emitExpr mem.rAddr.opt
+      let rEnStr   ← emitExpr mem.rEn.opt
       let wEnStr   ← emitExpr mem.wEn.opt
       let wAddrStr ← emitExpr mem.wAddr.opt
       let wDataStr ← emitExpr mem.wData.opt
@@ -294,7 +295,13 @@ def emitModule (m : HModule) : String :=
         memLines := memLines.push s!"    if ({wEnStr}) begin"
         memLines := memLines.push s!"      {mem.name}[{wAddrStr}] <= {wDataStr};"
         memLines := memLines.push "    end"
-        memLines := memLines.push s!"    {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
+        match mem.rEn.opt with
+        | .litBit true =>
+          memLines := memLines.push s!"    {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
+        | _ =>
+          memLines := memLines.push s!"    if ({rEnStr}) begin"
+          memLines := memLines.push s!"      {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
+          memLines := memLines.push "    end"
         memLines := memLines.push "  end"
       | .combLUT =>
         memLines := memLines.push "  always_ff @(posedge clock) begin"
@@ -358,7 +365,21 @@ def emitModule (m : HModule) : String :=
       seqLines := seqLines.push "    end"
       seqLines := seqLines.push "  end"
 
-    -- 9. Output assignments
+    -- 9. Synchronous formal assertions (`HAssert`, guarded by `SYNTHESIS` macro for Yosys)
+    if !m.asserts.isEmpty then
+      seqLines := seqLines.push "  `ifndef SYNTHESIS"
+      seqLines := seqLines.push "  always_ff @(posedge clock) begin"
+      seqLines := seqLines.push "    if (!reset) begin"
+      for a in m.asserts do
+        let condStr ← emitExpr a.cond.opt
+        seqLines := seqLines.push s!"      if (!({condStr})) begin"
+        seqLines := seqLines.push s!"        $fatal(1, \"[LambdaHDL ASSERT FAIL] {m.name}.{a.name}: {a.msg}\");"
+        seqLines := seqLines.push "      end"
+      seqLines := seqLines.push "    end"
+      seqLines := seqLines.push "  end"
+      seqLines := seqLines.push "  `endif"
+
+    -- 10. Output assignments
     for o in m.outputs do
       let exprStr ← emitExpr o.expr.opt
       let oId := svIdent o.name
