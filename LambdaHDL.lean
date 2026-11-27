@@ -4,10 +4,14 @@ import LambdaHDL.Core.Module
 import LambdaHDL.Core.Builder
 import LambdaHDL.Core.Check
 import LambdaHDL.Core.Pipeline
+import LambdaHDL.Core.Struct
+import LambdaHDL.Core.DAG
+import LambdaHDL.Core.Estimate
 import LambdaHDL.StdLib
 import LambdaHDL.Sim.VCD
 import LambdaHDL.Proofs.Soundness
 import LambdaHDL.Backend.FIRRTL
 import LambdaHDL.Backend.Verilog
 import LambdaHDL.Backend.CppSim
+import LambdaHDL.Backend.SMT2
 import LambdaHDL.Examples.Showcase

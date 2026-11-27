@@ -253,4 +253,13 @@ def main : IO Unit := do
   let (goldenHdr, fifoEnvs) := buildGoldenAndVCD
   IO.FS.writeFile (outDir / "golden_vectors.h") goldenHdr
   IO.FS.writeFile (outDir / "GuardedFIFO4.vcd") (LambdaHDL.Sim.VCD.dumpVCD guardedFIFO4Design fifoEnvs)
-  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + Pure Lean VCD waveform (gen/GuardedFIFO4.vcd)"
+  -- Emit SMT-LIB2 Bounded Model Checking proof obligation for SkidBuffer32's HAssert (16 cycles!)
+  let skidMod := skidBuffer "SkidBuffer32" (.bv 32)
+  IO.FS.writeFile (outDir / "SkidBuffer32_bmc.smt2") (LambdaHDL.Backend.SMT2.emitBMC skidMod 16)
+  -- Verify automatic DAG CSE pass preserves checkModule on DualCoreTop child
+  let cseMod := LambdaHDL.DAG.cseModule (vecMACCore 4)
+  match LambdaHDL.Check.checkModule cseMod with
+  | .error e => throw <| IO.userError s!"[lambda-hdl-gen] DAG CSE check failed: {e}"
+  | .ok () => pure ()
+  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + SkidBuffer32_bmc.smt2 (16-cycle SMT2 BMC)"
+  IO.println (LambdaHDL.Estimate.reportPPA skidMod 4)

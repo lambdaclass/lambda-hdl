@@ -13,4 +13,5 @@ import LambdaHDL
 #print axioms LambdaHDL.StdLib.rrArb4_grant_is_req
 #print axioms LambdaHDL.StdLib.gray8_roundtrip
 #print axioms LambdaHDL.StdLib.gray8_step_one_bit
+#print axioms LambdaHDL.Struct.PackedStruct.getField_eval_eq_spec
 #print axioms LambdaHDL.Examples.pipelinedMAC4_refines_spec

@@ -2,6 +2,18 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.3.0] — 2026-11-27
+
+### Added
+- **Automatic Hash-Consed DAG Sharing / CSE Pass** ([DAG.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/DAG.lean)):
+  - Structural key deduplication over `HExpr` (`cseExpr`, `cseModule`) automatically hoisting repeated compound subexpressions into topologically-ordered `_cse_<id>` wires, preventing exponential AST fanout.
+- **In-Lean Static PPA & Combinational Logic-Depth Estimator** ([Estimate.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Estimate.lean)):
+  - Instant (<10ms) flip-flop bit count, `syncBRAM`/`combLUT` accounting, and top-$K$ deepest combinational critical-path reporting (`estimateModule`, `reportPPA`) directly inside Lean.
+- **Formal SMT-LIB2 Bounded Model Checking (BMC) Backend** ([SMT2.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/SMT2.lean)):
+  - Emits standard `QF_ABV` SMT-LIB2 BMC problems (`emitBMC`) unrolling registers, wires, guarded atomic rules, and `HAssert` properties across $K$ symbolic cycles (e.g. `gen/SkidBuffer32_bmc.smt2`).
+- **First-Class Packed Hardware Structs (`PackedStruct`)** ([Struct.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Struct.lean)):
+  - Named bitfield layouts with automatic offset math and machine-checked `getField_eval_eq_spec` equivalence theorem.
+
 ## [0.2.0] — 2026-11-27
 
 ### Added
