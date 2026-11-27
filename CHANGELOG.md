@@ -1,0 +1,46 @@
+# Changelog — `lambda-hdl` (λ-HDL)
+
+All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
+
+## [0.2.0] — 2026-11-27
+
+### Added
+- **Type-Safe `ModuleM` Hardware Builder Monad** ([Builder.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Builder.lean)):
+  - Monadic hardware construction (`input`, `wire`, `reg`, `regVec`, `memBRAM`, `memLUT`, `whenRule`, `alwaysRule`, `submod`, `output`, `assertProp`) with typed `RegRef`, `VecRegRef`, `SubModHandle`, and `ReadyValid` (`rvInput`, `rvOutput`) handles.
+  - Eliminates fragile `MetaM` elaboration macros and string-typo bugs.
+- **Decidable Static Well-Formedness & Elaboration Linter** ([Check.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Check.lean)):
+  - Statically checks unique signal/port names, output-vs-internal namespace collisions, exact `HType` matching on every `HExpr.ref`, valid register targets, combinational wire acyclicity (DAG check), and cross-module `SubModInst` port ABI matching before codegen.
+- **Stallable Synchronous Block RAM (`MemDecl.rEn`)** ([Module.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Module.lean), [FIRRTL.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/FIRRTL.lean), [Verilog.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/Verilog.lean)):
+  - Added optional `rEn` read-enable to `MemKind.syncBRAM` so pipelined designs can freeze BRAM read outputs on stalls without extra bypass flops, while keeping FIRRTL `r.en = 1` + hold register so CIRCT `firtool` never injects `X` and Yosys always infers Xilinx `RAMB18E1`.
+- **First-Class Synchronous Hardware Assertions (`HAssert`)**:
+  - Checked in Lean executable semantics, Native C++17 Simulator, FIRRTL `assert`, and SystemVerilog (guarded by `` `ifndef SYNTHESIS `` for clean Yosys synthesis).
+- **Verified Hardware Standard Library** ([StdLib.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/StdLib.lean)):
+  - `skidBuffer`: Zero-bubble `ReadyValid` pipeline register (35 LCs, 66 `FDRE`, 0 latches in Yosys Xilinx 7-series).
+  - `guardedFIFO`: Parameterized power-of-2 depth `ReadyValid` FIFO over `Vec n` + Guarded Atomic Rules + occupancy `HAssert`.
+  - `rrArbiter4`: 4-way Round-Robin arbiter with machine-checked `rrArb4Expr_eq_spec` and `rrArb4_grant_is_req` (work-conserving) theorems.
+  - `cdcSync2FF` & Gray-code codec with `ClockDomain` descriptors and machine-checked `gray8_roundtrip` and `gray8_step_one_bit` (1-bit adjacency) theorems.
+- **Pure Lean VCD Waveform Dumper** ([VCD.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Sim/VCD.lean)):
+  - Emits standard IEEE 1364 `.vcd` waveforms directly from `LambdaHDL.traceDesign` with zero external dependencies.
+- **Native C++17 Cycle-Accurate Simulator Backend** ([CppSim.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/CppSim.lean)):
+  - Emits standalone `Sim_<Top>.hpp` headers supporting `Vec n`, `syncBRAM` (with `rEn`), `combLUT`, hierarchical submodules, guarded rules, and `HAssert` checks.
+- **Expanded Verified Algebraic Peephole Optimizer** ([Expr.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Expr.lean), [Soundness.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Proofs/Soundness.lean)):
+  - Added `+0`, `-0`, `*0`, `*1`, `&0`, `|0`, `^0`, `bXor`, `bvEq`, `bvSlice`, `bvZext`, `bvSext` reductions — all proved sound unconditionally by `eval_opt`, `regUpdate_apply_opt`, and `stepRule_opt`.
+
+### Verified
+- **4-Way Bit-for-Bit Equivalence**: All 6 designs (`PipelinedMAC4`, `GuardedFIFO4`, `SyncBRAM256`, `DualCoreTop`, `SkidBuffer32`, `RRArbiter4`) match identically across Lean `runDesign`, Native C++17 Sim, CIRCT `firtool` Verilator, and Direct SV Verilator.
+- **Yosys Xilinx 7-Series**: `SyncBRAM256` → `1 × RAMB18E1`, 0 LCs; `DualCoreTop_firtool.sv` → preserved `2 × VecMACCore` hierarchy, `24 × DSP48E1`; `SkidBuffer32.sv` → 35 LCs, 66 `FDRE`, 0 latches.
+- Pushed to `origin/main` (`9fa7c3b`).
+- Added comprehensive engineering comparison & 10-pillar roadmap in [docs/COMPARISON_AND_ROADMAP.md](file:///home/unbalancedparen/projects/lambda-hdl/docs/COMPARISON_AND_ROADMAP.md).
+
+---
+
+## [0.1.0] — 2026-11-27
+
+### Added
+- Clean-sheet, zero-Sparkle, deeply-embedded Lean 4 HDL (~2,025 LOC, zero external Lean dependencies, zero `sorry`, zero `panic!`):
+  - `HType` (`bit`, `bv w`, `vec n el`, `MemKind.syncBRAM | .combLUT`, `ReadyValidSpec`).
+  - `HExpr` strongly-typed GADT with transparent `eval` and verified `opt`.
+  - `HRule` Bluespec/Koika-style Guarded Atomic Rules, `Vec n` registers, true hierarchical `SubModInst`, and total executable semantics (`stepModule`, `runDesign`).
+  - `LambdaHDL.Pipeline` verified multi-stage pipeline combinator (`pipe2_refines_spec`, `pipe4_refines_spec`).
+  - Dual industrial backends: **FIRRTL 4.0 → CIRCT `firtool 1.163.0`** and **Standalone Hierarchical SystemVerilog**.
+  - 4 showcase designs (`PipelinedMAC4`, `GuardedFIFO4`, `SyncBRAM256`, `DualCoreTop`) verified bit-for-bit in Verilator 5.054 on both flows + Yosys Xilinx 7-series + `#print axioms` audit.
