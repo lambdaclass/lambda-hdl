@@ -1,6 +1,6 @@
-# `lambda-hdl` (λ-HDL) v0.6
+# `lambda-hdl` (λ-HDL) v0.7
 
-**A clean-sheet, formally verified, deeply-embedded Hardware Description Language in Lean 4 with a Type-Safe `ModuleM` Builder, Guarded Atomic Rules, Bluespec/Koika EHRs (`EHR2`/`EHR3`), Phantom Clock Domains (`DSig`), Verified Collision-Free DAG CSE, Auto-Balanced Pipelining (`delayMatch`), Static PPA & Rule Conflict Analysis, Live Z3 BMC + Unbounded $k$-Induction, Formally Verified ARM AXI4 IP (`SplitToAXI4Bridge`), Pure Lean VCD Waveforms, Native C++17 Simulator, Direct SystemVerilog, and CIRCT / FIRRTL 4.0 Backends.**
+**A clean-sheet, formally verified, deeply-embedded Hardware Description Language in Lean 4 with a Type-Safe `ModuleM` Builder, Guarded Atomic Rules, Bluespec/Koika EHRs (`EHR2`/`EHR3`), Phantom Clock Domains (`DSig`), Proved-Sound DAG CSE (`cseExpr_sound`), Auto-Balanced Pipelining (`delayMatch`), Static PPA & Rule Conflict Analysis, Live Z3 BMC + Unbounded $k$-Induction + CEC + Non-Vacuity Mutant Audits + Counterexample `.vcd` Dumper, Formally Verified ARM AXI4 / AXI4-Lite / 4→1 AXI4 Interconnect IP, Pure Lean VCD Waveforms, Native C++17 Simulator, Direct SystemVerilog, and CIRCT / FIRRTL 4.0 Backends.**
 
 Built completely from scratch in pure Lean 4 (**zero Sparkle code, zero external Lean dependencies, zero `MetaM` `Lean.Expr` scraping, zero `sorry`, zero `panic!`**).
 

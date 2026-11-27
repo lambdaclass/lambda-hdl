@@ -253,27 +253,70 @@ def main : IO Unit := do
   let (goldenHdr, fifoEnvs) := buildGoldenAndVCD
   IO.FS.writeFile (outDir / "golden_vectors.h") goldenHdr
   IO.FS.writeFile (outDir / "GuardedFIFO4.vcd") (LambdaHDL.Sim.VCD.dumpVCD guardedFIFO4Design fifoEnvs)
-  -- Emit SMT-LIB2 BMC + Unbounded k-Induction proof obligations for SkidBuffer32, GuardedFIFO4 & SplitToAXI4Bridge!
+  -- Check & emit SoC Protocol IP: SplitToAXI4Bridge, AXI4LiteCSR, AXI4Mux4
   let skidMod := skidBuffer "SkidBuffer32" (.bv 32)
-  let axi4Design := LambdaHDL.Protocols.AXI4.splitToAXI4BridgeDesign
-  match LambdaHDL.Check.checkDesign axi4Design with
-  | .error err =>
-    throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for SplitToAXI4Bridge: {err}"
-  | .ok () => pure ()
-  IO.FS.writeFile (outDir / "SplitToAXI4Bridge.fir") (LambdaHDL.Backend.FIRRTL.emitDesign axi4Design)
-  IO.FS.writeFile (outDir / "SplitToAXI4Bridge.sv")  (LambdaHDL.Backend.Verilog.emitDesign axi4Design)
   let axi4Mod := LambdaHDL.Protocols.AXI4.splitToAXI4Bridge "SplitToAXI4Bridge"
+  let axilMod := LambdaHDL.Protocols.AXI4Lite.gpuAXI4LiteCSR "AXI4LiteCSR"
+  let mux4Mod := LambdaHDL.Protocols.AXI4Mux4.axi4Mux4 "AXI4Mux4"
+  for d in [LambdaHDL.Protocols.AXI4.splitToAXI4BridgeDesign,
+            LambdaHDL.Protocols.AXI4Lite.gpuAXI4LiteCSRDesign,
+            LambdaHDL.Protocols.AXI4Mux4.axi4Mux4Design] do
+    match LambdaHDL.Check.checkDesign d with
+    | .error err =>
+      throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for {d.top}: {err}"
+    | .ok () => pure ()
+    IO.FS.writeFile (outDir / s!"{d.top}.fir") (LambdaHDL.Backend.FIRRTL.emitDesign d)
+    IO.FS.writeFile (outDir / s!"{d.top}.sv")  (LambdaHDL.Backend.Verilog.emitDesign d)
+
+  -- Auto-generate C header for AXI4-Lite GPU CSRs (zero RTL/SW address drift!)
+  IO.FS.writeFile (outDir / "gpu_soc_csr.h")
+    (LambdaHDL.Protocols.AXI4Lite.emitCSRHeader "GPU_SOC_CSR_H" "GPU_CSR" LambdaHDL.Protocols.AXI4Lite.gpuSoCCSRs)
+
+  -- Emit 10 Positive Z3 Formal Proofs (16-Cycle BMC + Unbounded k-Induction for ALL t >= 0!)
   IO.FS.writeFile (outDir / "SkidBuffer32_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC skidMod 16)
   IO.FS.writeFile (outDir / "SkidBuffer32_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep skidMod 2)
   IO.FS.writeFile (outDir / "GuardedFIFO4_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC guardedFIFO4 16)
   IO.FS.writeFile (outDir / "GuardedFIFO4_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep guardedFIFO4 2)
   IO.FS.writeFile (outDir / "SplitToAXI4Bridge_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC axi4Mod 16)
   IO.FS.writeFile (outDir / "SplitToAXI4Bridge_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep axi4Mod 1)
-  -- Verify collision-free automatic DAG CSE pass preserves checkModule on DualCoreTop child
+  IO.FS.writeFile (outDir / "AXI4LiteCSR_bmc.smt2")        (LambdaHDL.Backend.SMT2.emitBMC axilMod 16)
+  IO.FS.writeFile (outDir / "AXI4LiteCSR_kind.smt2")       (LambdaHDL.Backend.SMT2.emitKInductionStep axilMod 1)
+  IO.FS.writeFile (outDir / "AXI4Mux4_bmc.smt2")           (LambdaHDL.Backend.SMT2.emitBMC mux4Mod 16)
+  IO.FS.writeFile (outDir / "AXI4Mux4_kind.smt2")          (LambdaHDL.Backend.SMT2.emitKInductionStep mux4Mod 1)
+
+  -- Emit 2 Positive Z3 Combinational Equivalence Checks (CEC: ALL 2^N inputs!)
   let cseMod := LambdaHDL.DAG.cseModule (vecMACCore 4)
   match LambdaHDL.Check.checkModule cseMod with
   | .error e => throw <| IO.userError s!"[lambda-hdl-gen] DAG CSE check failed: {e}"
   | .ok () => pure ()
-  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + 6 SMT2 BMC/k-Induction files"
-  IO.println (LambdaHDL.Estimate.reportPPA axi4Mod 4)
-  IO.println (LambdaHDL.Schedule.reportSchedule axi4Mod)
+  IO.FS.writeFile (outDir / "CEC_VecMACCore_cse.smt2")
+    (LambdaHDL.Backend.SMT2.emitModuleEquivCEC "VecMACCore_vs_DAG_CSE" (vecMACCore 4) cseMod "dot_out")
+  let arbIn : List PortDecl := [{ name := "req", ty := .bv 4 }, { name := "rr", ty := .bv 2 }]
+  let arbE := rrArb4Expr (.ref (.bv 4) "req") (.ref (.bv 2) "rr")
+  IO.FS.writeFile (outDir / "CEC_RRArb4_opt.smt2")
+    (LambdaHDL.Backend.SMT2.emitExprEquivCEC "RRArb4_vs_opt" arbIn arbE arbE.opt)
+
+  -- Emit 3 Non-Vacuity Mutant Bug-Rejection Checks (Z3 MUST return `sat`!) + Live CEX->VCD!
+  let buggySkid : HModule :=
+    { skidMod with
+      rules := skidMod.rules.map fun r =>
+        if r.name == "rule_capture_skid" then { r with guard := .litBit true } else r }
+  IO.FS.writeFile (outDir / "Mutant_SkidBuffer32_bug_bmc.smt2")
+    (LambdaHDL.Backend.SMT2.emitBMCWithModel buggySkid 4)
+  let buggyAxi4 : HModule :=
+    { axi4Mod with
+      rules := axi4Mod.rules.map fun r =>
+        if r.name == "rule_ar_clear" then { r with guard := .ref .bit "ar_valid_r" } else r }
+  IO.FS.writeFile (outDir / "Mutant_AXI4Bridge_bug_bmc.smt2")
+    (LambdaHDL.Backend.SMT2.emitBMC buggyAxi4 4)
+  IO.FS.writeFile (outDir / "Mutant_CEC_bug.smt2")
+    (LambdaHDL.Backend.SMT2.emitExprEquivCEC "CEC_1bit_bug" arbIn arbE (arbE ^^^ .litBV 1#2))
+
+  -- Also exercise Z3 CEX -> VCD dumper on a synthetic sat trace (and live z3 run in Makefile!)
+  let sampleZ3 := "sat\n((in_valid_t0 true) (out_ready_t0 false) (skid_valid_t0 false) (skid_valid_t1 true) (_assert_no_skid_when_out_empty_t1 false))"
+  IO.FS.writeFile (outDir / "SkidBuffer32_bug_cex_sample.vcd")
+    (LambdaHDL.Sim.SMTVCD.z3ModelToVCD buggySkid 2 sampleZ3)
+
+  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + gpu_soc_csr.h + 15 SMT2 proofs (12 pos + 3 mutant)"
+  IO.println (LambdaHDL.Estimate.reportPPA mux4Mod 4)
+  IO.println (LambdaHDL.Schedule.reportSchedule mux4Mod)

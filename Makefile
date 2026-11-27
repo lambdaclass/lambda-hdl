@@ -12,7 +12,7 @@ gen: build
 	lake exe lambda-hdl-gen
 
 firtool: gen
-	set -e; for d in $(DESIGNS) CDCSync2FF SplitToAXI4Bridge; do \
+	set -e; for d in $(DESIGNS) CDCSync2FF SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4; do \
 	  firtool --format=fir --disable-all-randomization --strip-debug-info --verification-flavor=if-else-fatal gen/$$d.fir -o gen/$${d}_firtool.sv; \
 	done
 	@echo "=== Checking true hierarchy in gen/DualCoreTop_firtool.sv ==="
@@ -67,13 +67,19 @@ verilator: firtool
 	./sim/obj_direct_DualCoreTop/run_direct
 
 bmc: gen
-	@echo "=== Live Z3 Formal Verification: 16-Cycle BMC + Unbounded k-Induction (ALL t >= 0!) ==="
-	@set -e; for f in SkidBuffer32_bmc SkidBuffer32_kind GuardedFIFO4_bmc GuardedFIFO4_kind SplitToAXI4Bridge_bmc SplitToAXI4Bridge_kind; do \
-	  res=$$(z3 gen/$$f.smt2); \
-	  echo "  z3 gen/$$f.smt2 -> $$res"; \
+	@echo "=== Live Z3 Formal Verification: 10 BMC/k-Induction + 2 CEC (ALL MUST BE UNSAT) ==="
+	@set -e; for f in SkidBuffer32_bmc SkidBuffer32_kind GuardedFIFO4_bmc GuardedFIFO4_kind SplitToAXI4Bridge_bmc SplitToAXI4Bridge_kind AXI4LiteCSR_bmc AXI4LiteCSR_kind AXI4Mux4_bmc AXI4Mux4_kind CEC_VecMACCore_cse CEC_RRArb4_opt; do \
+	  res=$$(z3 gen/$$f.smt2 | head -n 1); \
+	  echo "  [POS] z3 gen/$$f.smt2 -> $$res"; \
 	  if [ "$$res" != "unsat" ]; then echo "[FAIL] $$f returned $$res (expected unsat)!"; exit 1; fi; \
 	done
-	@echo "=== ALL 6 FORMAL SMT-LIB2 PROOFS (BMC + UNBOUNDED k-INDUCTION) RETURNED UNSAT! ==="
+	@echo "=== Non-Vacuity Mutant Bug-Injection Audit (3 Buggy Circuits — ALL MUST BE SAT!) ==="
+	@set -e; for f in Mutant_SkidBuffer32_bug_bmc Mutant_AXI4Bridge_bug_bmc Mutant_CEC_bug; do \
+	  res=$$(z3 gen/$$f.smt2 | head -n 1); \
+	  echo "  [NEG] z3 gen/$$f.smt2 -> $$res (bug caught!)"; \
+	  if [ "$$res" != "sat" ]; then echo "[FAIL] Mutant $$f returned $$res (expected sat — vacuous proof risk!)"; exit 1; fi; \
+	done
+	@echo "=== ALL 12 POSITIVE PROOFS UNSAT + ALL 3 BUGGY MUTANTS CAUGHT AS SAT! ==="
 
 audit: build
 	lake env lean LambdaHDL/Proofs/Audit.lean
@@ -83,6 +89,8 @@ yosys: firtool
 	yosys -p "read_verilog -sv -DSYNTHESIS gen/DualCoreTop_firtool.sv; synth_xilinx -top DualCoreTop -family xc7; stat" | awk '/=== DualCoreTop ===/,/Estimated number/'
 	yosys -p "read_verilog -sv -DSYNTHESIS gen/SkidBuffer32.sv; synth_xilinx -top SkidBuffer32 -family xc7; stat" | awk '/=== SkidBuffer32 ===/,/Estimated number/'
 	yosys -p "read_verilog -sv -DSYNTHESIS gen/SplitToAXI4Bridge.sv; synth_xilinx -top SplitToAXI4Bridge -family xc7; stat" | awk '/=== SplitToAXI4Bridge ===/,/Estimated number/'
+	yosys -p "read_verilog -sv -DSYNTHESIS gen/AXI4LiteCSR.sv; synth_xilinx -top AXI4LiteCSR -family xc7; stat" | awk '/=== AXI4LiteCSR ===/,/Estimated number/'
+	yosys -p "read_verilog -sv -DSYNTHESIS gen/AXI4Mux4.sv; synth_xilinx -top AXI4Mux4 -family xc7; stat" | awk '/=== AXI4Mux4 ===/,/Estimated number/'
 
 clean:
 	rm -rf gen sim/obj_*

@@ -3,19 +3,21 @@ import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
 
 /-!
-# Formal SMT-LIB2 Bounded Model Checking & Unbounded $k$-Induction (`LambdaHDL.Backend.SMT2`)
+# Formal SMT-LIB2 BMC, Unbounded $k$-Induction & Equivalence Checking (`LambdaHDL.Backend.SMT2`)
 
 Emits standard **SMT-LIB2 (`QF_ABV`)** formal verification obligations directly from
-any `HModule` + its `HAssert` properties for live checking with **Z3 / Bitwuzla / CVC5**:
+any `HExpr` / `HModule` for live checking with **Z3 / Bitwuzla / CVC5**:
 
 1. **`emitBMC m depth`**: Bounded Model Checking from reset across cycles `0..depth-1`.
-   - `unsat` = PROVED: NO input trace of length `depth` from reset can violate any `HAssert`.
 2. **`emitKInductionStep m k`**: **Unbounded $k$-Induction Step** from an ARBITRARY
-   symbolic initial state!
-   - Assumes every `HAssert` holds at cycles `0..k-1` and asserts `¬HAssert` at cycle `k`.
-   - Together with `emitBMC m k = unsat` (Base Case), `emitKInductionStep m k = unsat`
-     **MATHEMATICALLY PROVES ALL `HAssert`s HOLD FOR ALL TIME $t \in [0, \infty)$**
-     over ALL possible infinite input streams!
+   symbolic initial state — proving `HAssert` holds for **ALL time $t \in [0, \infty)$**!
+3. **`emitExprEquivCEC name inputs lhs rhs`**: **Combinational Equivalence Checking (CEC)**
+   proving two `HExpr`s produce bit-exact identical outputs over ALL $2^N$ input combinations!
+4. **`emitModuleEquivCEC name m1 m2 outName`**: **Module-Level Combinational CEC**
+   proving two wire-DAG `HModule`s (e.g. a hand-factored `bf16MulWire` DAG vs. reference
+   `bf16MulExpr`, or `m` vs. `cseModule m`) are bit-exact equivalent over ALL $2^N$ inputs!
+5. **`emitBMCWithModel m depth`**: BMC script emitting `(get-value ...)` traces on `sat`
+   for automatic counterexample `.vcd` waveform generation (`LambdaHDL.Sim.SMTVCD`)!
 -/
 
 namespace LambdaHDL.Backend.SMT2
@@ -38,61 +40,64 @@ private def smtInitVal : (t : HType) → t.denote → String
     (List.finRange n).foldl (fun acc i =>
       s!"(store {acc} {smtLitBV 8 i.val} {smtInitVal el (f i)})") base
 
-private partial def emitExpr (t : Nat) : {ty : HType} → HExpr ty → String
+private partial def emitExprWithRef (refFn : String → String) : {ty : HType} → HExpr ty → String
   | _, .litBit b => if b then "true" else "false"
   | _, .litBV (w := w) v => smtLitBV w v.toNat
-  | _, .ref _ nm => s!"{nm}_t{t}"
-  | _, .bNot a => s!"(not {emitExpr t a})"
-  | _, .bAnd a b => s!"(and {emitExpr t a} {emitExpr t b})"
-  | _, .bOr  a b => s!"(or {emitExpr t a} {emitExpr t b})"
-  | _, .bXor a b => s!"(xor {emitExpr t a} {emitExpr t b})"
-  | _, .bvAdd a b => s!"(bvadd {emitExpr t a} {emitExpr t b})"
-  | _, .bvSub a b => s!"(bvsub {emitExpr t a} {emitExpr t b})"
-  | _, .bvMul a b => s!"(bvmul {emitExpr t a} {emitExpr t b})"
-  | _, .bvAnd a b => s!"(bvand {emitExpr t a} {emitExpr t b})"
-  | _, .bvOr  a b => s!"(bvor {emitExpr t a} {emitExpr t b})"
-  | _, .bvXor a b => s!"(bvxor {emitExpr t a} {emitExpr t b})"
-  | _, .bvNot a => s!"(bvnot {emitExpr t a})"
+  | _, .ref _ nm => refFn nm
+  | _, .bNot a => s!"(not {emitExprWithRef refFn a})"
+  | _, .bAnd a b => s!"(and {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
+  | _, .bOr  a b => s!"(or {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
+  | _, .bXor a b => s!"(xor {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
+  | _, .bvAdd a b => s!"(bvadd {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
+  | _, .bvSub a b => s!"(bvsub {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
+  | _, .bvMul a b => s!"(bvmul {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
+  | _, .bvAnd a b => s!"(bvand {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
+  | _, .bvOr  a b => s!"(bvor {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
+  | _, .bvXor a b => s!"(bvxor {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
+  | _, .bvNot a => s!"(bvnot {emitExprWithRef refFn a})"
   | _, .bvShl (w := w) (sw := sw) a sh =>
-    let shExt := if sw < w then s!"((_ zero_extend {w - sw}) {emitExpr t sh})"
-                 else if sw > w then s!"((_ extract {w - 1} 0) {emitExpr t sh})"
-                 else emitExpr t sh
-    s!"(bvshl {emitExpr t a} {shExt})"
+    let shExt := if sw < w then s!"((_ zero_extend {w - sw}) {emitExprWithRef refFn sh})"
+                 else if sw > w then s!"((_ extract {w - 1} 0) {emitExprWithRef refFn sh})"
+                 else emitExprWithRef refFn sh
+    s!"(bvshl {emitExprWithRef refFn a} {shExt})"
   | _, .bvShr (w := w) (sw := sw) a sh =>
-    let shExt := if sw < w then s!"((_ zero_extend {w - sw}) {emitExpr t sh})"
-                 else if sw > w then s!"((_ extract {w - 1} 0) {emitExpr t sh})"
-                 else emitExpr t sh
-    s!"(bvlshr {emitExpr t a} {shExt})"
+    let shExt := if sw < w then s!"((_ zero_extend {w - sw}) {emitExprWithRef refFn sh})"
+                 else if sw > w then s!"((_ extract {w - 1} 0) {emitExprWithRef refFn sh})"
+                 else emitExprWithRef refFn sh
+    s!"(bvlshr {emitExprWithRef refFn a} {shExt})"
   | _, .bvAshr (w := w) (sw := sw) a sh =>
-    let shExt := if sw < w then s!"((_ zero_extend {w - sw}) {emitExpr t sh})"
-                 else if sw > w then s!"((_ extract {w - 1} 0) {emitExpr t sh})"
-                 else emitExpr t sh
-    s!"(bvashr {emitExpr t a} {shExt})"
-  | _, .bvEq  a b => s!"(= {emitExpr t a} {emitExpr t b})"
-  | _, .bvUlt a b => s!"(bvult {emitExpr t a} {emitExpr t b})"
-  | _, .bvSlt a b => s!"(bvslt {emitExpr t a} {emitExpr t b})"
+    let shExt := if sw < w then s!"((_ zero_extend {w - sw}) {emitExprWithRef refFn sh})"
+                 else if sw > w then s!"((_ extract {w - 1} 0) {emitExprWithRef refFn sh})"
+                 else emitExprWithRef refFn sh
+    s!"(bvashr {emitExprWithRef refFn a} {shExt})"
+  | _, .bvEq  a b => s!"(= {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
+  | _, .bvUlt a b => s!"(bvult {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
+  | _, .bvSlt a b => s!"(bvslt {emitExprWithRef refFn a} {emitExprWithRef refFn b})"
   | _, .bvSlice (w := w) a lo len =>
     let len' := max len 1
-    if lo + len' <= w then s!"((_ extract {lo + len' - 1} {lo}) {emitExpr t a})"
+    if lo + len' <= w then s!"((_ extract {lo + len' - 1} {lo}) {emitExprWithRef refFn a})"
     else smtLitBV len' 0
-  | _, .bvCat hi lo => s!"(concat {emitExpr t hi} {emitExpr t lo})"
+  | _, .bvCat hi lo => s!"(concat {emitExprWithRef refFn hi} {emitExprWithRef refFn lo})"
   | _, .bvZext (w := w) a ow =>
-    if ow >= w then s!"((_ zero_extend {ow - w}) {emitExpr t a})"
-    else s!"((_ extract {ow - 1} 0) {emitExpr t a})"
+    if ow >= w then s!"((_ zero_extend {ow - w}) {emitExprWithRef refFn a})"
+    else s!"((_ extract {ow - 1} 0) {emitExprWithRef refFn a})"
   | _, .bvSext (w := w) a ow =>
-    if ow >= w then s!"((_ sign_extend {ow - w}) {emitExpr t a})"
-    else s!"((_ extract {ow - 1} 0) {emitExpr t a})"
-  | _, .mux c tV fV => s!"(ite {emitExpr t c} {emitExpr t tV} {emitExpr t fV})"
+    if ow >= w then s!"((_ sign_extend {ow - w}) {emitExprWithRef refFn a})"
+    else s!"((_ extract {ow - 1} 0) {emitExprWithRef refFn a})"
+  | _, .mux c tV fV => s!"(ite {emitExprWithRef refFn c} {emitExprWithRef refFn tV} {emitExprWithRef refFn fV})"
   | _, .vecLit (n := n) (el := el) elems =>
     let base := s!"((as const {smtSort (.vec n el)}) {smtInitVal el el.zero})"
     (List.finRange n).foldl (fun acc i =>
-      s!"(store {acc} {smtLitBV 8 i.val} {emitExpr t (elems i)})") base
-  | _, .vecGet v i => s!"(select {emitExpr t v} {smtLitBV 8 i.val})"
+      s!"(store {acc} {smtLitBV 8 i.val} {emitExprWithRef refFn (elems i)})") base
+  | _, .vecGet v i => s!"(select {emitExprWithRef refFn v} {smtLitBV 8 i.val})"
   | _, .vecIdx (idxW := iw) _ v ix =>
-    let ix8 := if iw < 8 then s!"((_ zero_extend {8 - iw}) {emitExpr t ix})"
-               else if iw > 8 then s!"((_ extract 7 0) {emitExpr t ix})"
-               else emitExpr t ix
-    s!"(select {emitExpr t v} {ix8})"
+    let ix8 := if iw < 8 then s!"((_ zero_extend {8 - iw}) {emitExprWithRef refFn ix})"
+               else if iw > 8 then s!"((_ extract 7 0) {emitExprWithRef refFn ix})"
+               else emitExprWithRef refFn ix
+    s!"(select {emitExprWithRef refFn v} {ix8})"
+
+private def emitExpr (t : Nat) {ty : HType} (e : HExpr ty) : String :=
+  emitExprWithRef (fun nm => s!"{nm}_t{t}") e
 
 private def emitTransitionStep (m : HModule) (t : Nat) (emitNext : Bool) : Array String × Array String := Id.run do
   let mut lines : Array String := #[s!"; --- Cycle {t} ---"]
@@ -127,7 +132,7 @@ private def emitTransitionStep (m : HModule) (t : Nat) (emitNext : Bool) : Array
 /-- Emit a `depth`-cycle SMT-LIB2 Bounded Model Checking (Base Case) script from reset. -/
 def emitBMC (m : HModule) (depth : Nat := 16) : String := Id.run do
   let mut lines : Array String := #[
-    s!"; Auto-generated by LambdaHDL v0.5 SMT-LIB2 BMC Emitter",
+    s!"; Auto-generated by LambdaHDL v0.7 SMT-LIB2 BMC Emitter",
     s!"; Module: {m.name} | Bound: {depth} cycles | Asserts: {m.asserts.length}",
     "(set-logic QF_ABV)",
     ""
@@ -147,17 +152,35 @@ def emitBMC (m : HModule) (depth : Nat := 16) : String := Id.run do
   lines := lines.push "(check-sat)"
   String.intercalate "\n" lines.toList ++ "\n"
 
+/-- Emit a BMC script that ALSO prints concrete scalar/bitvector `(get-value ...)` traces
+    whenever `check-sat` returns `sat` (consumed by `LambdaHDL.Sim.SMTVCD` to dump `.vcd`!). -/
+def emitBMCWithModel (m : HModule) (depth : Nat := 8) : String := Id.run do
+  let base := emitBMC m depth
+  let mut syms : Array String := #[]
+  for t in [0:depth] do
+    for p in m.inputs do
+      match p.ty with
+      | .bit | .bv _ => syms := syms.push s!"{p.name}_t{t}"
+      | .vec _ _ => pure ()
+    for r in m.regs do
+      match r.ty with
+      | .bit | .bv _ => syms := syms.push s!"{r.name}_t{t}"
+      | .vec _ _ => pure ()
+    for a in m.asserts do
+      syms := syms.push s!"_assert_{a.name}_t{t}"
+  if syms.isEmpty then base
+  else base ++ s!"(get-value ({String.intercalate " " syms.toList}))\n"
+
 /-- Emit an **Unbounded $k$-Induction Step** script (starts from ARBITRARY symbolic registers!).
     If `emitBMC m k` = `unsat` AND `emitKInductionStep m k` = `unsat`, then EVERY `HAssert`
     in `m` is **PROVED TO HOLD FOR ALL TIME $t \in [0, \infty)$**! -/
 def emitKInductionStep (m : HModule) (k : Nat := 2) : String := Id.run do
   let mut lines : Array String := #[
-    s!"; Auto-generated by LambdaHDL v0.5 Unbounded k-Induction Step (k={k})",
+    s!"; Auto-generated by LambdaHDL v0.7 Unbounded k-Induction Step (k={k})",
     s!"; Module: {m.name} | Arbitrary symbolic initial state -> proves safety for ALL t >= 0!",
     "(set-logic QF_ABV)",
     ""
   ]
-  -- Arbitrary symbolic initial state at t=0!
   for r in m.regs do
     lines := lines.push s!"(declare-const {r.name}_t0 {smtSort r.ty})"
   let mut assumeProps : Array String := #[]
@@ -176,6 +199,59 @@ def emitKInductionStep (m : HModule) (k : Nat := 2) : String := Id.run do
     lines := lines.push "(assert false)"
   else
     lines := lines.push s!"(assert (or {String.intercalate " " targetBad.toList}))"
+  lines := lines.push "(check-sat)"
+  String.intercalate "\n" lines.toList ++ "\n"
+
+/-- **Combinational Equivalence Checking (CEC) for `HExpr`s**:
+    Asserts `lhs ≠ rhs` over ALL possible input values. `unsat` = PROVED BIT-EXACT
+    across all $2^N$ input combinations! -/
+def emitExprEquivCEC {t : HType} (name : String) (inputs : List PortDecl)
+    (lhs rhs : HExpr t) : String := Id.run do
+  let mut lines : Array String := #[
+    s!"; Auto-generated by LambdaHDL v0.7 SMT-LIB2 Combinational Equivalence Checker (CEC)",
+    s!"; Check: {name}",
+    "(set-logic QF_ABV)",
+    ""
+  ]
+  for p in inputs do
+    lines := lines.push s!"(declare-const {p.name} {smtSort p.ty})"
+  lines := lines.push s!"(define-fun _lhs () {smtSort t} {emitExprWithRef id lhs})"
+  lines := lines.push s!"(define-fun _rhs () {smtSort t} {emitExprWithRef id rhs})"
+  lines := lines.push "(assert (not (= _lhs _rhs)))"
+  lines := lines.push "(check-sat)"
+  String.intercalate "\n" lines.toList ++ "\n"
+
+/-- **Module-Level Combinational Equivalence Checking (CEC)**:
+    Proves two combinational wire-DAG `HModule`s `m1` and `m2` (sharing the same input ports)
+    produce bit-exact identical output `outName` across ALL $2^N$ input combinations!
+    Ideal for proving wire-factored RTL DAGs (e.g. `bf16MulWire` / `cseModule`) match
+    their pure reference `HExpr` specifications! -/
+def emitModuleEquivCEC (name : String) (m1 m2 : HModule) (outName : String) : String := Id.run do
+  let inNames := m1.inputs.map (·.name)
+  let mut lines : Array String := #[
+    s!"; Auto-generated by LambdaHDL v0.7 Module-Level Combinational Equivalence Checker (CEC)",
+    s!"; Check: {name} | {m1.name}.{outName} == {m2.name}.{outName}",
+    "(set-logic QF_ABV)",
+    ""
+  ]
+  for p in m1.inputs do
+    lines := lines.push s!"(declare-const {p.name} {smtSort p.ty})"
+  let ref1 (nm : String) : String := if inNames.contains nm then nm else s!"m1_{nm}"
+  let ref2 (nm : String) : String := if inNames.contains nm then nm else s!"m2_{nm}"
+  for w in m1.wires do
+    lines := lines.push s!"(define-fun m1_{w.name} () {smtSort w.ty} {emitExprWithRef ref1 w.expr})"
+  for w in m2.wires do
+    lines := lines.push s!"(define-fun m2_{w.name} () {smtSort w.ty} {emitExprWithRef ref2 w.expr})"
+  let o1 := m1.outputs.find? (·.name == outName)
+  let o2 := m2.outputs.find? (·.name == outName)
+  match o1, o2 with
+  | some a, some b =>
+    lines := lines.push s!"(define-fun _out1 () {smtSort a.ty} {emitExprWithRef ref1 a.expr})"
+    lines := lines.push s!"(define-fun _out2 () {smtSort b.ty} {emitExprWithRef ref2 b.expr})"
+    lines := lines.push "(assert (not (= _out1 _out2)))"
+  | _, _ =>
+    lines := lines.push s!"; ERROR: output '{outName}' missing in module(s)"
+    lines := lines.push "(assert true)"
   lines := lines.push "(check-sat)"
   String.intercalate "\n" lines.toList ++ "\n"
 

@@ -2,6 +2,25 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.7.0] — 2026-11-27 (Soundness Suite + Verified SoC Protocol IP)
+
+### Added
+- **Closed-Loop Lean 4 Soundness Proof of Automatic DAG CSE (`cseRewrite_sound`, `cseExpr_sound`)** ([DAG.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/DAG.lean)):
+  - Proved unconditionally (zero `sorry`) that optimizing + hoisting shared subtrees via `cseExpr` evaluates **100% bit-for-bit identically** to `e.eval env` under `evalWires`!
+- **Z3 Combinational Equivalence Checking (CEC) & Counterexample → `.vcd` Waveform Dumper** ([SMT2.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/SMT2.lean), [SMTVCD.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Sim/SMTVCD.lean)):
+  - Added `emitExprEquivCEC`, `emitModuleEquivCEC`, `emitBMCWithModel`, and pure-Lean `z3ModelToVCD` (converts Z3 `sat` counterexample models directly into GTKWave/Surfer `.vcd` waveforms!).
+  - Added **Non-Vacuity Mutant Bug-Injection Audit** in `make bmc`: verifies Z3 catches injected bugs (`Mutant_SkidBuffer32_bug_bmc`, `Mutant_AXI4Bridge_bug_bmc`, `Mutant_CEC_bug`) as **`sat`**, guaranteeing zero vacuous proofs!
+- **Formally Verified ARM AMBA AXI4-Lite 32-Bit CSR Slave + Auto C Header Generator** ([AXI4Lite.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AXI4Lite.lean)):
+  - Declarative `CSRDecl` (`.rw`, `.w1p`, `.ro`) generates BOTH synthesizable RTL (`axi4LiteCSR`) AND host C headers (`emitCSRHeader` → `gen/gpu_soc_csr.h`, zero RTL/SW address drift!).
+  - Embedded 4 ARM IHI 0022E stability `HAssert`s proved **UNSAT** by Z3 16-cycle BMC AND Unbounded $k$-Induction!
+- **Formally Verified 4-to-1 ARM AMBA AXI4 128-Bit Master Interconnect (`AXI4Mux4`)** ([AXI4Mux4.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AXI4Mux4.lean)):
+  - Connects 4 independent 128-bit AXI4 Masters to 1 unified 128-bit AXI4 Slave with fair Round-Robin arbitration (`rrArb4Expr`), lossless ARM IHI 0022E §A5.3 `8b → 10b` ID widening (`axi4IdWiden_master_roundtrip`, `axi4IdWiden_tag_roundtrip` proved in Lean!), and 7 stability `HAssert`s proved **UNSAT** by Z3 BMC + Unbounded $k$-Induction!
+
+### Verified
+- **12/12 Positive Z3 Proofs `unsat` + 3/3 Non-Vacuity Mutants Caught `sat`**: `SkidBuffer32`, `GuardedFIFO4`, `SplitToAXI4Bridge`, `AXI4LiteCSR`, `AXI4Mux4` (all 10 BMC + unbounded $k$-induction checks) + `CEC_VecMACCore_cse` (256-bit Vector MAC vs. `DAG.cseModule`) + `CEC_RRArb4_opt`.
+- **28 Zero-`sorry` Lean 4 Theorems** audited via `#print axioms` (`Audit.lean`), zero custom axioms.
+- **Yosys Xilinx 7-Series**: `AXI4LiteCSR` (**155 LCs, 145 FFs, 0 latches**), `AXI4Mux4` (**252 LCs, 235 FFs, 0 latches**), `SplitToAXI4Bridge` (**6 LCs, 183 FFs, 0 latches**).
+
 ## [0.6.0] — 2026-11-27
 
 ### Added

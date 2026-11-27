@@ -12,7 +12,10 @@ import LambdaHDL.Core.Schedule
 import LambdaHDL.Core.EHR
 import LambdaHDL.StdLib
 import LambdaHDL.Protocols.AXI4
+import LambdaHDL.Protocols.AXI4Lite
+import LambdaHDL.Protocols.AXI4Mux4
 import LambdaHDL.Sim.VCD
+import LambdaHDL.Sim.SMTVCD
 import LambdaHDL.Proofs.Soundness
 import LambdaHDL.Backend.FIRRTL
 import LambdaHDL.Backend.Verilog
