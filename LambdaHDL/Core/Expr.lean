@@ -148,6 +148,16 @@ abbrev bitRef (name : String) : HExpr .bit := .ref .bit name
 abbrev bvRef (w : Nat) (name : String) : HExpr (.bv w) := .ref (.bv w) name
 abbrev vecRef (n : Nat) (el : HType) (name : String) : HExpr (.vec n el) := .ref (.vec n el) name
 
+/-- Priority multiplexer chain (`condList` checked first-match-wins, falling back to `defaultVal`). -/
+def priorityMux {t : HType} (cases : List (HExpr .bit × HExpr t)) (defaultVal : HExpr t) : HExpr t :=
+  cases.foldr (fun (c, v) acc => .mux c v acc) defaultVal
+
+/-- 4-way multiplexer indexed by 2-bit selector. -/
+def mux4 {t : HType} (sel : HExpr (.bv 2)) (x0 x1 x2 x3 : HExpr t) : HExpr t :=
+  .mux (sel === .litBV (0#2)) x0
+    (.mux (sel === .litBV (1#2)) x1
+      (.mux (sel === .litBV (2#2)) x2 x3))
+
 /-- Verified peephole combinator for Boolean NOT. -/
 def optBNot : HExpr .bit → HExpr .bit
   | .litBit b => .litBit (!b)

@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
   rc |= test_sync_bram256();
   rc |= test_dual_core_top();
   if (rc == 0) {
-    std::printf("=== ALL 4 SILIX SHOWCASE DESIGNS PASSED BIT-FOR-BIT VERIFICATION ===\n");
+    std::printf("=== ALL 4 LAMBDA-HDL SHOWCASE DESIGNS PASSED BIT-FOR-BIT VERIFICATION ===\n");
   }
   return rc;
 }
