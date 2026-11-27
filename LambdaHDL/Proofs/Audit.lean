@@ -9,6 +9,11 @@ import LambdaHDL
 #print axioms LambdaHDL.Proofs.setVec_commute
 #print axioms LambdaHDL.Proofs.pipe2_refines_spec
 #print axioms LambdaHDL.Proofs.pipe4_refines_spec
+#print axioms LambdaHDL.Pipeline.delaySpec_eq
+#print axioms LambdaHDL.EHR.ehr2_r1_oraat
+#print axioms LambdaHDL.EHR.ehr2_oraat_sound
+#print axioms LambdaHDL.EHR.ehr3_oraat_sound
+#print axioms LambdaHDL.Protocols.AXI4.expandWordMaskToStrb16_eq_spec
 #print axioms LambdaHDL.StdLib.rrArb4Expr_eq_spec
 #print axioms LambdaHDL.StdLib.rrArb4_grant_is_req
 #print axioms LambdaHDL.StdLib.gray8_roundtrip

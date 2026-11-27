@@ -9,7 +9,9 @@ import LambdaHDL.Core.DAG
 import LambdaHDL.Core.Estimate
 import LambdaHDL.Core.Domain
 import LambdaHDL.Core.Schedule
+import LambdaHDL.Core.EHR
 import LambdaHDL.StdLib
+import LambdaHDL.Protocols.AXI4
 import LambdaHDL.Sim.VCD
 import LambdaHDL.Proofs.Soundness
 import LambdaHDL.Backend.FIRRTL

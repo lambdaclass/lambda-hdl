@@ -253,17 +253,27 @@ def main : IO Unit := do
   let (goldenHdr, fifoEnvs) := buildGoldenAndVCD
   IO.FS.writeFile (outDir / "golden_vectors.h") goldenHdr
   IO.FS.writeFile (outDir / "GuardedFIFO4.vcd") (LambdaHDL.Sim.VCD.dumpVCD guardedFIFO4Design fifoEnvs)
-  -- Emit SMT-LIB2 BMC + Unbounded k-Induction proof obligations for SkidBuffer32 & GuardedFIFO4!
+  -- Emit SMT-LIB2 BMC + Unbounded k-Induction proof obligations for SkidBuffer32, GuardedFIFO4 & SplitToAXI4Bridge!
   let skidMod := skidBuffer "SkidBuffer32" (.bv 32)
-  IO.FS.writeFile (outDir / "SkidBuffer32_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC skidMod 16)
-  IO.FS.writeFile (outDir / "SkidBuffer32_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep skidMod 2)
-  IO.FS.writeFile (outDir / "GuardedFIFO4_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC guardedFIFO4 16)
-  IO.FS.writeFile (outDir / "GuardedFIFO4_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep guardedFIFO4 2)
+  let axi4Design := LambdaHDL.Protocols.AXI4.splitToAXI4BridgeDesign
+  match LambdaHDL.Check.checkDesign axi4Design with
+  | .error err =>
+    throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for SplitToAXI4Bridge: {err}"
+  | .ok () => pure ()
+  IO.FS.writeFile (outDir / "SplitToAXI4Bridge.fir") (LambdaHDL.Backend.FIRRTL.emitDesign axi4Design)
+  IO.FS.writeFile (outDir / "SplitToAXI4Bridge.sv")  (LambdaHDL.Backend.Verilog.emitDesign axi4Design)
+  let axi4Mod := LambdaHDL.Protocols.AXI4.splitToAXI4Bridge "SplitToAXI4Bridge"
+  IO.FS.writeFile (outDir / "SkidBuffer32_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC skidMod 16)
+  IO.FS.writeFile (outDir / "SkidBuffer32_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep skidMod 2)
+  IO.FS.writeFile (outDir / "GuardedFIFO4_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC guardedFIFO4 16)
+  IO.FS.writeFile (outDir / "GuardedFIFO4_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep guardedFIFO4 2)
+  IO.FS.writeFile (outDir / "SplitToAXI4Bridge_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC axi4Mod 16)
+  IO.FS.writeFile (outDir / "SplitToAXI4Bridge_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep axi4Mod 1)
   -- Verify collision-free automatic DAG CSE pass preserves checkModule on DualCoreTop child
   let cseMod := LambdaHDL.DAG.cseModule (vecMACCore 4)
   match LambdaHDL.Check.checkModule cseMod with
   | .error e => throw <| IO.userError s!"[lambda-hdl-gen] DAG CSE check failed: {e}"
   | .ok () => pure ()
-  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + 4 SMT2 BMC/k-Induction files"
-  IO.println (LambdaHDL.Estimate.reportPPA skidMod 4)
-  IO.println (LambdaHDL.Schedule.reportSchedule guardedFIFO4)
+  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + 6 SMT2 BMC/k-Induction files"
+  IO.println (LambdaHDL.Estimate.reportPPA axi4Mod 4)
+  IO.println (LambdaHDL.Schedule.reportSchedule axi4Mod)

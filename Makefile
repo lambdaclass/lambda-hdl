@@ -12,7 +12,7 @@ gen: build
 	lake exe lambda-hdl-gen
 
 firtool: gen
-	set -e; for d in $(DESIGNS) CDCSync2FF; do \
+	set -e; for d in $(DESIGNS) CDCSync2FF SplitToAXI4Bridge; do \
 	  firtool --format=fir --disable-all-randomization --strip-debug-info --verification-flavor=if-else-fatal gen/$$d.fir -o gen/$${d}_firtool.sv; \
 	done
 	@echo "=== Checking true hierarchy in gen/DualCoreTop_firtool.sv ==="
@@ -68,12 +68,12 @@ verilator: firtool
 
 bmc: gen
 	@echo "=== Live Z3 Formal Verification: 16-Cycle BMC + Unbounded k-Induction (ALL t >= 0!) ==="
-	@set -e; for f in SkidBuffer32_bmc SkidBuffer32_kind GuardedFIFO4_bmc GuardedFIFO4_kind; do \
+	@set -e; for f in SkidBuffer32_bmc SkidBuffer32_kind GuardedFIFO4_bmc GuardedFIFO4_kind SplitToAXI4Bridge_bmc SplitToAXI4Bridge_kind; do \
 	  res=$$(z3 gen/$$f.smt2); \
 	  echo "  z3 gen/$$f.smt2 -> $$res"; \
 	  if [ "$$res" != "unsat" ]; then echo "[FAIL] $$f returned $$res (expected unsat)!"; exit 1; fi; \
 	done
-	@echo "=== ALL 4 FORMAL SMT-LIB2 PROOFS (BMC + UNBOUNDED k-INDUCTION) RETURNED UNSAT! ==="
+	@echo "=== ALL 6 FORMAL SMT-LIB2 PROOFS (BMC + UNBOUNDED k-INDUCTION) RETURNED UNSAT! ==="
 
 audit: build
 	lake env lean LambdaHDL/Proofs/Audit.lean
@@ -82,6 +82,7 @@ yosys: firtool
 	yosys -p "read_verilog -sv -DSYNTHESIS gen/SyncBRAM256.sv; synth_xilinx -top SyncBRAM256 -family xc7; stat" | awk '/=== SyncBRAM256 ===/,/Estimated number/'
 	yosys -p "read_verilog -sv -DSYNTHESIS gen/DualCoreTop_firtool.sv; synth_xilinx -top DualCoreTop -family xc7; stat" | awk '/=== DualCoreTop ===/,/Estimated number/'
 	yosys -p "read_verilog -sv -DSYNTHESIS gen/SkidBuffer32.sv; synth_xilinx -top SkidBuffer32 -family xc7; stat" | awk '/=== SkidBuffer32 ===/,/Estimated number/'
+	yosys -p "read_verilog -sv -DSYNTHESIS gen/SplitToAXI4Bridge.sv; synth_xilinx -top SplitToAXI4Bridge -family xc7; stat" | awk '/=== SplitToAXI4Bridge ===/,/Estimated number/'
 
 clean:
 	rm -rf gen sim/obj_*

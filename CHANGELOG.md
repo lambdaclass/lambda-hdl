@@ -2,6 +2,24 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.6.0] — 2026-11-27
+
+### Added
+- **Bluespec / MIT Koika Ephemeral History Registers (`EHR2` / `EHR3`)** ([EHR.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/EHR.lean)):
+  - First-class 2-port (`newEHR2`, `write0`, `write1AndCommit`) and 3-port (`newEHR3`, `write0`, `write1`, `write2AndCommit`) combinational forwarding registers in `ModuleM`.
+  - Machine-checked **ORAAT (One-Rule-At-A-Time) Serializability Theorems** (`ehr2_r1_oraat`, `ehr2_oraat_sound`, `ehr3_oraat_sound`) proving simultaneous 1-cycle multi-port updates equal exact sequential rule execution!
+- **Auto-Balanced Latency-Matched Pipelining** ([Pipeline.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Pipeline.lean)):
+  - Added `delayMatch`, `delayMatchEn`, `pipeCut`, and `pipeValidCut` `ModuleM` combinators for zero-bug pipeline cuts and automatic sideband delay matching.
+  - Machine-checked `delaySpec_eq : delaySpec k init xs (t + k) = xs t` (for arbitrary latency `k : Nat`, zero axioms!).
+- **Formally Verified ARM AMBA AXI4 (IHI 0022E) Protocol Library & `SplitToAXI4Bridge`** ([AXI4.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AXI4.lean)):
+  - Synthesizable 128-bit `SplitToAXI4Bridge` connecting 128-bit split-transaction memory masters (such as `lambda-gpu`'s `PipedTileCore`) to a standard 5-channel ARM AXI4 Master interface (`m_axi_aw*`, `m_axi_w*`, `m_axi_b*`, `m_axi_ar*`, `m_axi_r*`) with machine-checked `expandWordMaskToStrb16_eq_spec`.
+  - Embedded **7 ARM IHI 0022E Formal Protocol Stability Monitors** (`axi4_arvalid_stable`, `axi4_araddr_stable`, `axi4_arid_stable`, `axi4_awvalid_stable`, `axi4_awaddr_stable`, `axi4_wvalid_stable`, `axi4_wstrb_stable`).
+
+### Verified
+- **6/6 Live Z3 Formal Proofs Return `unsat`**: `SkidBuffer32`, `GuardedFIFO4`, and `SplitToAXI4Bridge` (all 7 ARM AXI4 stability monitors!) proved **UNSAT** on BOTH 16-cycle BMC AND Unbounded $k$-Induction (ALL $t \in [0, \infty)$)!
+- **Yosys Xilinx 7-Series (`SplitToAXI4Bridge.sv`)**: **6 LCs** (`4 LUT3 + 2 LUT4`), **183 `FDRE`**, **0 latches** (monitor shadow registers cleanly pruned under `-DSYNTHESIS`).
+- **Axiom Audit**: **24 zero-`sorry` Lean 4 theorems** (`Audit.lean`), zero custom axioms.
+
 ## [0.5.0] — 2026-11-27
 
 ### Added

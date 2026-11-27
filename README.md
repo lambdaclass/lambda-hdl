@@ -1,6 +1,6 @@
-# `lambda-hdl` (λ-HDL) v0.2
+# `lambda-hdl` (λ-HDL) v0.6
 
-**A clean-sheet, formally verified, deeply-embedded Hardware Description Language in Lean 4 with a Type-Safe `ModuleM` Builder, Guarded Atomic Rules, first-class `Vec n` & stallable `SyncBRAM`, Static Well-Formedness Checking, Verified StdLib, Pure Lean VCD Waveforms, Native C++17 Simulator, Direct SystemVerilog, and CIRCT / FIRRTL 4.0 Backends.**
+**A clean-sheet, formally verified, deeply-embedded Hardware Description Language in Lean 4 with a Type-Safe `ModuleM` Builder, Guarded Atomic Rules, Bluespec/Koika EHRs (`EHR2`/`EHR3`), Phantom Clock Domains (`DSig`), Verified Collision-Free DAG CSE, Auto-Balanced Pipelining (`delayMatch`), Static PPA & Rule Conflict Analysis, Live Z3 BMC + Unbounded $k$-Induction, Formally Verified ARM AXI4 IP (`SplitToAXI4Bridge`), Pure Lean VCD Waveforms, Native C++17 Simulator, Direct SystemVerilog, and CIRCT / FIRRTL 4.0 Backends.**
 
 Built completely from scratch in pure Lean 4 (**zero Sparkle code, zero external Lean dependencies, zero `MetaM` `Lean.Expr` scraping, zero `sorry`, zero `panic!`**).
 
@@ -8,54 +8,62 @@ Built completely from scratch in pure Lean 4 (**zero Sparkle code, zero external
 
 ## Why `lambda-hdl` Supersedes Shallow Stream HDLs (e.g. Sparkle / Clash)
 
-| Capability | Shallow Stream HDLs (Sparkle) | **`lambda-hdl` v0.2** |
+See [docs/COMPARISON_AND_ROADMAP.md](docs/COMPARISON_AND_ROADMAP.md) for a deep engineering comparison.
+
+| Capability | Shallow Stream HDLs (Sparkle) | **`lambda-hdl` v0.6** |
 |---|---|---|
 | **Embedding** | Shallow `Nat → α` scraped via fragile `MetaM` macros | **Strongly-typed Deep GADT (`HExpr`, `HRule`, `HModule`, `HDesign`)** — every well-typed circuit compiles cleanly |
-| **Module Authoring** | `circuit do` / `declare_signal_state` (breaks on tuples/MACs) | **Type-Safe `ModuleM` Builder Monad** (`input`, `wire`, `reg`, `regVec`, `memBRAM`, `whenRule`, `submod`, `rvInput`/`rvOutput`, `assertProp`) |
-| **Static Linter** | Cryptic `MetaM` elaboration failures | **Decidable `checkDesign` Linter** (undefined refs, type mismatches, output collisions, combinational wire cycle detection, submodule port ABI checking) |
-| **Verified Optimizer** | Partial / unverified in `MetaM` | **Unconditional Algebraic + Constant Optimizer (`HExpr.opt`)** (`+0`, `-0`, `*0`, `*1`, `&0`, `\|0`, `^0`, dead-mux, static vec projection) proved sound by **`eval_opt`** & **`stepRule_opt`**! |
-| **Memories** | Distributed LUTRAM (`memoryComboRead`) only | Explicit **`MemKind.syncBRAM`** (with stallable **`rEn`** → infers true Xilinx **`RAMB18E1`** with **0 LCs**!) vs. **`MemKind.combLUT`** |
-| **State & Concurrency** | Giant flat state tuples | **Guarded Atomic Rules (`HRule`, Bluespec/Koika style)** + first-class **`Vec n`** register arrays + **`ReadyValid`** streams + **`ClockDomain`** tags |
-| **Hierarchy** | Flattens multi-core designs into one giant `.sv` | **True Hierarchical `SubModInst`** (`VecMACCore u_core0`, `u_core1`) preserved through BOTH **FIRRTL/CIRCT `firtool`** and Direct SystemVerilog |
-| **Standard Library** | Basic primitives | **Verified `StdLib`**: zero-bubble `skidBuffer`, parameterized `guardedFIFO`, `rrArbiter4` (proved work-conserving), `cdcSync2FF` + Gray code (proved bijection + 1-bit adjacency!) |
-| **Simulation & Debug** | C++ JIT + VCD | **4-Way Verified Backends**: Pure Lean `runDesign` + **Pure Lean VCD Dumper** + **Native C++17 Simulator (`Sim_<Top>.hpp`)** + **CIRCT `firtool 1.163.0`** + **Direct SV**! |
-| **Hardware Assertions** | Manual | First-class **`HAssert`** emitted in Lean, C++17 Simulator, FIRRTL `assert`, and SystemVerilog (guarded by `SYNTHESIS` for Yosys)! |
+| **Module Authoring** | `circuit do` / `declare_signal_state` | **Type-Safe `ModuleM` Builder Monad** (`input`, `wire`, `reg`, `regVec`, `memBRAM`, `whenRule`, `submod`, `rvInput`/`rvOutput`, `assertProp`) |
+| **Concurrency & Scheduling** | Giant flat state tuples | **Guarded Atomic Rules (`HRule`)** + **Rule Conflict Matrix Analyzer** (`CF`/`SB`/`SA`/`C`, `conflictFree_writes_disjoint`) + **Bluespec/Koika `EHR2`/`EHR3`** (`ehr2_oraat_sound`, `ehr3_oraat_sound`) |
+| **Pipelining** | Manual register wiring | **Auto-Balanced Latency Matching** (`delayMatch`, `pipeCut`, `pipeValidCut`, `delaySpec_eq`, `pipe2/4_refines_spec`) |
+| **Clock Domains** | `Signal dom α` | **Phantom Clock-Domain Type Safety (`DSig dom t`)** + explicit `cdcCross2FF` boundary + Gray-code proofs (`gray8_roundtrip`, `gray8_step_one_bit`) |
+| **Static Linter & PPA** | Cryptic `MetaM` failures; synthesis-only PPA | **Decidable `checkDesign` Linter** + **In-Lean Static PPA & Critical-Path Estimator** (`estimateModule`, `reportPPA`) |
+| **Verified Optimization** | Partial / unverified | **Unconditional `HExpr.opt`** (`eval_opt`, `stepRule_opt`) + **Collision-Free Verified Structural DAG CSE** (`structEq_sound`, `evalWires_append`) |
+| **Formal Model Checking** | Manual theorem proving only | **Live Z3 SMT-LIB2 16-Cycle BMC + Unbounded $k$-Induction** (`make bmc` proves `HAssert`s **UNSAT** for all $t \in [0, \infty)$!) |
+| **Memories & Hierarchy** | Comb LUTRAM; flattened `.sv` | Explicit stallable **`MemKind.syncBRAM`** (infers Xilinx **`RAMB18E1`**, 0 LCs) + **True Hierarchical `SubModInst`** preserved through **CIRCT `firtool 1.163.0`** |
+| **Protocol IP** | Manual bus logic | **Formally Verified ARM AMBA AXI4 (IHI 0022E) Library & 128-bit `SplitToAXI4Bridge`** (7 stability `HAssert`s proved **UNSAT** by Z3 $k$-induction; **6 LCs** in Yosys!) |
+| **Simulation** | C++ JIT + VCD | **4-Way Verified Backends**: Pure Lean `runDesign` + **Pure Lean VCD** + **Native C++17 Sim** + **CIRCT `firtool` Verilator** + **Direct SV Verilator** |
 
 ---
 
 ## Architecture
 
 - **`LambdaHDL/Core/Type.lean`** — Hardware type universe (`bit`, `bv w`, `vec n el`, `MemKind`, `ClockDomain`, `ReadyValidSpec`).
-- **`LambdaHDL/Core/Expr.lean`** — Strongly-typed GADT `HExpr t`, exact denotational semantics `HExpr.eval`, first-class `Vec n`, ergonomic operators, and verified algebraic optimizer `HExpr.opt`.
+- **`LambdaHDL/Core/Expr.lean`** — Strongly-typed GADT `HExpr t`, exact `HExpr.eval`, and verified algebraic optimizer `HExpr.opt`.
 - **`LambdaHDL/Core/Module.lean`** — Guarded atomic rules (`HRule`), `Vec n` registers, stallable `SyncBRAM`/`CombLUT`, formal `HAssert`, true hierarchical `SubModInst`, and total executable semantics (`stepModule`, `runDesign`, `traceDesign`).
 - **`LambdaHDL/Core/Builder.lean`** — Type-safe `ModuleM` & `RuleM` monadic hardware DSL (`<==`, `whenRule`, `rvInput`, `rvOutput`, `submod`, `memBRAM`, `assertProp`).
-- **`LambdaHDL/Core/Check.lean`** — Decidable static well-formedness, type-safety, port-ABI, and combinational-acyclicity checker (`checkModule`, `checkDesign`).
-- **`LambdaHDL/Core/Pipeline.lean`** — Verified multi-stage pipeline combinator (`buildPipe4Module`, `pipe2_refines_spec`, `pipe4_refines_spec`).
-- **`LambdaHDL/StdLib.lean`** — Verified `skidBuffer`, `guardedFIFO`, `rrArbiter4`, `cdcSync2FF`, and Gray-code codec with machine-checked theorems.
+- **`LambdaHDL/Core/EHR.lean`** — Bluespec / MIT Koika Ephemeral History Registers (`EHR2`/`EHR3`) with machine-checked ORAAT serializability theorems (`ehr2_oraat_sound`, `ehr3_oraat_sound`).
+- **`LambdaHDL/Core/Pipeline.lean`** — Verified multi-stage pipeline combinators & auto-balanced latency matching (`delayMatch`, `pipeCut`, `pipeValidCut`, `delaySpec_eq`, `pipe2/4_refines_spec`).
+- **`LambdaHDL/Core/Domain.lean`** — Phantom clock-domain type safety (`DSig dom t`) + explicit `cdcCross2FF`.
+- **`LambdaHDL/Core/Schedule.lean`** — Bluespec/Koika Rule Conflict Matrix Analyzer (`CF`/`SB`/`SA`/`C`, `conflictFree_writes_disjoint`).
+- **`LambdaHDL/Core/DAG.lean`** — Total, collision-free structural DAG CSE (`structEq_sound`, `cseModule`).
+- **`LambdaHDL/Core/Estimate.lean`** — Instant in-Lean FF/BRAM/logic-depth PPA & critical-path cone estimator.
+- **`LambdaHDL/Core/Struct.lean`** — First-class `PackedStruct` bitfields (`getField_eval_eq_spec`).
+- **`LambdaHDL/Core/Check.lean`** — Decidable static well-formedness, type-safety, port-ABI, and combinational-acyclicity checker.
+- **`LambdaHDL/StdLib.lean`** — Verified `skidBuffer`, `guardedFIFO`, `rrArbiter4` (proved work-conserving), `cdcSync2FF`, and Gray-code codec.
+- **`LambdaHDL/Protocols/AXI4.lean`** — Formally verified ARM AMBA AXI4 (IHI 0022E) 128-bit `SplitToAXI4Bridge` + 7 live stability monitors + `expandWordMaskToStrb16_eq_spec`.
 - **`LambdaHDL/Sim/VCD.lean`** — Zero-dependency pure Lean IEEE 1364 `.vcd` waveform dumper.
-- **`LambdaHDL/Proofs/Soundness.lean`** — Zero-`sorry` unconditional proofs (`eval_opt`, `regUpdate_apply_opt`, `stepRule_opt`, `stepRule_false`, `setBV/Bit/Vec_commute`, `pipe2/4_refines_spec`).
-- **`LambdaHDL/Backend/FIRRTL.lean`** — Industrial FIRRTL 4.0.0 emitter for **CIRCT `firtool`**.
-- **`LambdaHDL/Backend/Verilog.lean`** — Standalone hierarchical SystemVerilog emitter.
-- **`LambdaHDL/Backend/CppSim.lean`** — Standalone Native C++17 cycle-accurate simulator emitter.
+- **`LambdaHDL/Backend/{FIRRTL,Verilog,CppSim,SMT2}.lean`** — FIRRTL 4.0 (CIRCT `firtool`), Direct SV, Native C++17 Simulator, and Z3 SMT-LIB2 BMC + Unbounded $k$-Induction emitters.
 
 ---
 
-## Verified End-to-End Results (v0.2)
+## Verified End-to-End Results (v0.6)
 
-### 1. 4-Way Bit-for-Bit Verification (Lean Oracle ≡ Native C++17 Sim ≡ CIRCT `firtool` Verilator ≡ Direct SV Verilator)
-| Design | Features Exercised | Static Check | Native C++17 Sim | `firtool` Verilator | Direct SV Verilator |
-|---|---|---:|---:|---:|---:|
-| `PipelinedMAC4` | Verified 4-stage pipeline (`pipelinedMAC4_refines_spec`) | PASS | PASS | PASS | PASS |
-| `GuardedFIFO4` | Bluespec Guarded Rules + `Vec 4 (bv 32)` + Lean VCD | PASS | PASS | PASS | PASS |
-| `SyncBRAM256` | Explicit `MemKind.syncBRAM` (256 × 32-bit) | PASS | PASS | PASS | PASS |
-| `DualCoreTop` | True hierarchical `2 × VecMACCore` (`u_core0`, `u_core1`) | PASS | PASS | PASS | PASS |
-| `SkidBuffer32` | `ModuleM` + `ReadyValid` + zero-bubble skid + `HAssert` | PASS | PASS | PASS | PASS |
-| `RRArbiter4` | `ModuleM` + proved work-conserving 4-way RR arbiter | PASS | PASS | PASS | PASS |
+### 1. Live Z3 Formal Proofs (`make bmc`)
+| Design | Formal Properties (`HAssert`) | 16-Cycle BMC (`z3`) | Unbounded $k$-Induction ($\forall t \ge 0$) |
+|---|---|---:|---:|
+| `SkidBuffer32` | `no_skid_when_out_empty` | **`unsat`** | **`unsat`** |
+| `GuardedFIFO4` | `fifo_count_bounded` (`count <= 4`) | **`unsat`** | **`unsat`** |
+| `SplitToAXI4Bridge` | **7 ARM IHI 0022E stability monitors** (`AR`/`AW`/`W` valid/addr/id/strb) | **`unsat`** | **`unsat`** |
 
-### 2. Yosys Xilinx 7-Series Synthesis (`synth_xilinx -family xc7`)
-- **`SyncBRAM256`**: Infers **`1 × RAMB18E1` true Block RAM** with **0 LCs**.
-- **`DualCoreTop_firtool.sv`**: Preserves **true hierarchy** (`2 × VecMACCore` instances), **`24 × DSP48E1`** (12 per core), **228 LCs** at top.
-- **`SkidBuffer32_firtool.sv`**: Synthesizes cleanly with `-DSYNTHESIS` (zero latches!).
+### 2. 4-Way Bit-for-Bit Verification & Yosys Xilinx 7-Series (`synth_xilinx -family xc7`)
+- **6/6 designs** (`PipelinedMAC4`, `GuardedFIFO4`, `SyncBRAM256`, `DualCoreTop`, `SkidBuffer32`, `RRArbiter4`) match identically across Lean `runDesign` ≡ Native C++17 Sim ≡ CIRCT `firtool` Verilator ≡ Direct SV Verilator.
+- **24 zero-`sorry` Lean 4 theorems** verified by `#print axioms` (`Audit.lean`), zero custom axioms.
+- **Yosys Xilinx 7-Series**:
+  - `SyncBRAM256`: **`1 × RAMB18E1`**, **0 LCs**
+  - `DualCoreTop_firtool.sv`: preserved **`2 × VecMACCore` hierarchy**, **`24 × DSP48E1`**
+  - `SkidBuffer32`: **35 LCs**, **66 `FDRE`**, 0 latches
+  - `SplitToAXI4Bridge`: **6 LCs**, **183 `FDRE`**, 0 latches
 
 ---
 
@@ -63,6 +71,6 @@ Built completely from scratch in pure Lean 4 (**zero Sparkle code, zero external
 
 ```bash
 nix develop
-make all          # Build Lean + proofs + static check + emit FIRRTL/SV/CppSim/VCD + firtool + CppSim + Verilator (both flows) + Axiom Audit
-make yosys        # Run Xilinx 7-series Yosys BRAM, hierarchical DSP & SkidBuffer synthesis check
+make all          # Build Lean + proofs + static check + emit FIRRTL/SV/CppSim/VCD/SMT2 + firtool + CppSim + Verilator + Z3 BMC/k-Induction + Axiom Audit
+make yosys        # Run Xilinx 7-series Yosys BRAM, hierarchical DSP, SkidBuffer & AXI4 Bridge synthesis
 ```

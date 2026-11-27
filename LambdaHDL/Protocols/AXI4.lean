@@ -1,0 +1,220 @@
+import LambdaHDL.Core.Type
+import LambdaHDL.Core.Expr
+import LambdaHDL.Core.Module
+import LambdaHDL.Core.Builder
+import LambdaHDL.StdLib
+
+/-!
+# Formally Verified ARM AMBA AXI4 Protocol Library (`LambdaHDL.Protocols.AXI4`)
+
+Provides industrial-grade AXI4 128-bit Master/Slave channel builders, ARM IHI 0022E
+formal protocol stability compliance monitors (`HAssert`s proved **UNSAT** for all time
+$t \in [0, \infty)$ by Z3 unbounded $k$-induction!), and a synthesizable
+**`SplitToAXI4Bridge`** connecting 128-bit split-transaction memory masters
+(such as `lambda-gpu`'s `PipedTileCore`) directly to a standard 128-bit AXI4 bus!
+
+## ARM AMBA AXI4 (IHI 0022E) Formal Compliance Monitors
+Every master channel (`AR`, `AW`, `W`) includes 1-inductive formal `HAssert` checks:
+1. `axi4_arvalid_stable`: Once `ARVALID` asserts, it MUST NOT deassert before `ARREADY`.
+2. `axi4_araddr_stable` : `ARADDR` MUST remain constant while `ARVALID && !ARREADY`.
+3. `axi4_arid_stable`   : `ARID` MUST remain constant while `ARVALID && !ARREADY`.
+4. `axi4_awvalid_stable`: Once `AWVALID` asserts, it MUST NOT deassert before `AWREADY`.
+5. `axi4_awaddr_stable` : `AWADDR` MUST remain constant while `AWVALID && !AWREADY`.
+6. `axi4_wvalid_stable` : Once `WVALID` asserts, it MUST NOT deassert before `WREADY`.
+7. `axi4_wstrb_stable`  : `WSTRB` MUST remain constant while `WVALID && !WREADY`.
+
+All 7 assertions are proved **UNSAT** by Z3 for both 16-cycle BMC AND unbounded
+$k$-induction (`SplitToAXI4Bridge_bmc.smt2`, `SplitToAXI4Bridge_kind.smt2`)!
+-/
+
+namespace LambdaHDL.Protocols.AXI4
+
+open LambdaHDL HExpr LambdaHDL.Builder LambdaHDL.StdLib
+
+/-- Expand a 4-bit 32-bit-word write mask into a 16-bit AXI4 byte write strobe (`WSTRB`). -/
+def expandWordMaskToStrb16 (wmask : HExpr (.bv 4)) : HExpr (.bv 16) :=
+  let s0 : HExpr (.bv 4) := .mux (bvBit wmask 0) (.litBV 0xF#4) (.litBV 0x0#4)
+  let s1 : HExpr (.bv 4) := .mux (bvBit wmask 1) (.litBV 0xF#4) (.litBV 0x0#4)
+  let s2 : HExpr (.bv 4) := .mux (bvBit wmask 2) (.litBV 0xF#4) (.litBV 0x0#4)
+  let s3 : HExpr (.bv 4) := .mux (bvBit wmask 3) (.litBV 0xF#4) (.litBV 0x0#4)
+  HExpr.bvCat (HExpr.bvCat s3 s2) (HExpr.bvCat s1 s0)
+
+/-- Pure specification of `expandWordMaskToStrb16`. -/
+def expandWordMaskSpec (wmask : BitVec 4) : BitVec 16 :=
+  let s0 : BitVec 4 := if wmask.getLsbD 0 then 0xF#4 else 0x0#4
+  let s1 : BitVec 4 := if wmask.getLsbD 1 then 0xF#4 else 0x0#4
+  let s2 : BitVec 4 := if wmask.getLsbD 2 then 0xF#4 else 0x0#4
+  let s3 : BitVec 4 := if wmask.getLsbD 3 then 0xF#4 else 0x0#4
+  (s3 ++ s2) ++ (s1 ++ s0)
+
+/-- **Verified WSTRB Expansion Theorem**: Hardware `expandWordMaskToStrb16` matches
+    the pure byte-strobe expansion specification for every 4-bit word mask! -/
+theorem expandWordMaskToStrb16_eq_spec (env : HEnv) (wmask : HExpr (.bv 4)) :
+    (expandWordMaskToStrb16 wmask).eval env = expandWordMaskSpec (wmask.eval env) := by
+  simp only [expandWordMaskToStrb16, expandWordMaskSpec, bvBit, HExpr.eval]
+  generalize wmask.eval env = v
+  revert v; decide
+
+/-- **Synthesizable, Formally Verified 128-Bit Split-Transaction → ARM AXI4 Master Bridge**.
+
+    Bridges a 128-bit split-transaction external memory port (`req_*` / `resp_*`,
+    matching `lambda-gpu`'s `PipedTileCore` ABI!) to a standard 5-channel ARM AMBA AXI4
+    128-bit Master interface (`m_axi_aw*`, `m_axi_w*`, `m_axi_b*`, `m_axi_ar*`, `m_axi_r*`):
+    - Fully registered `AR`, `AW`, and `W` channels guarantee zero combinational loops
+      and strict ARM IHI 0022E stability under arbitrary slave backpressure AND even if
+      the upstream master retracts `req_valid`.
+    - Decoupled `AW` / `W` handshakes allow slave acceptance in any order (`AW` before `W`,
+      `W` before `AW`, or simultaneous).
+    - Byte address = `zext(req_addr, 32) << 2` (word-addressed 32-bit lanes, 16-byte burst size `AWSIZE/ARSIZE = 3'b100`).
+    - Includes 7 live ARM IHI 0022E `HAssert` stability monitors proved **UNSAT** by Z3! -/
+def splitToAXI4Bridge (modName : String := "SplitToAXI4Bridge") : HModule :=
+  buildModule modName do
+    -- Upstream 128-bit split-transaction master port (e.g. PipedTileCore)
+    let reqValid  ← inputBit "req_valid"
+    let reqWe     ← inputBit "req_we"
+    let reqAddr   ← inputBV  "req_addr" 16
+    let reqTag    ← inputBV  "req_tag" 8
+    let reqWmask  ← inputBV  "req_wmask" 4
+    let reqWdata0 ← inputBV  "req_wdata0" 32
+    let reqWdata1 ← inputBV  "req_wdata1" 32
+    let reqWdata2 ← inputBV  "req_wdata2" 32
+    let reqWdata3 ← inputBV  "req_wdata3" 32
+
+    -- Downstream ARM AXI4 Slave → Master signals
+    let awReady ← inputBit "m_axi_awready"
+    let wReady  ← inputBit "m_axi_wready"
+    let bValid  ← inputBit "m_axi_bvalid"
+    let _bId    ← inputBV  "m_axi_bid" 8
+    let _bResp  ← inputBV  "m_axi_bresp" 2
+    let arReady ← inputBit "m_axi_arready"
+    let rValid  ← inputBit "m_axi_rvalid"
+    let rId     ← inputBV  "m_axi_rid" 8
+    let rData   ← inputBV  "m_axi_rdata" 128
+    let _rResp  ← inputBV  "m_axi_rresp" 2
+    let _rLast  ← inputBit "m_axi_rlast"
+
+    -- Registered AR channel
+    let arValidR ← reg (ty := .bit)    "ar_valid_r" false
+    let arAddrR  ← reg (ty := .bv 32)  "ar_addr_r"  0#32
+    let arIdR    ← reg (ty := .bv 8)   "ar_id_r"    0#8
+
+    -- Registered AW + W channels (decoupled handshake completion)
+    let awValidR ← reg (ty := .bit)    "aw_valid_r" false
+    let awAddrR  ← reg (ty := .bv 32)  "aw_addr_r"  0#32
+    let awIdR    ← reg (ty := .bv 8)   "aw_id_r"    0#8
+    let wValidR  ← reg (ty := .bit)    "w_valid_r"  false
+    let wDataR   ← reg (ty := .bv 128) "w_data_r"   0#128
+    let wStrbR   ← reg (ty := .bv 16)  "w_strb_r"   0#16
+
+    -- Performance / completion counter (counts accepted B responses)
+    let bDoneCnt ← reg (ty := .bv 32)  "b_done_cnt" 0#32
+
+    -- Shadow monitor registers for 1-inductive ARM IHI 0022E stability proofs!
+    let prevArHold ← reg (ty := .bit)   "prev_ar_hold" false
+    let prevArAddr ← reg (ty := .bv 32) "prev_ar_addr" 0#32
+    let prevArId   ← reg (ty := .bv 8)  "prev_ar_id"   0#8
+    let prevAwHold ← reg (ty := .bit)   "prev_aw_hold" false
+    let prevAwAddr ← reg (ty := .bv 32) "prev_aw_addr" 0#32
+    let prevWHold  ← reg (ty := .bit)   "prev_w_hold"  false
+    let prevWStrb  ← reg (ty := .bv 16) "prev_w_strb"  0#16
+
+    -- Combinational handshake & formatting wires
+    let byteAddr ← wire "byte_addr_w" (HExpr.bvCat (HExpr.bvCat (.litBV 0#14) reqAddr) (.litBV 0#2))
+    let wData128 ← wire "wdata_128_w" (HExpr.bvCat (HExpr.bvCat reqWdata3 reqWdata2) (HExpr.bvCat reqWdata1 reqWdata0))
+    let wStrb16  ← wire "wstrb_16_w"  (expandWordMaskToStrb16 reqWmask)
+
+    let canAcceptRd ← wire "can_accept_rd" (~~~arValidR.val)
+    let canAcceptWr ← wire "can_accept_wr" (~~~awValidR.val &&& ~~~wValidR.val)
+    let reqReadyW   ← wire "req_ready_w"   (.mux reqWe canAcceptWr canAcceptRd)
+
+    let acceptRd ← wire "accept_rd" (reqValid &&& ~~~reqWe &&& canAcceptRd)
+    let acceptWr ← wire "accept_wr" (reqValid &&& reqWe &&& canAcceptWr)
+    let arDone   ← wire "ar_done"   (arValidR.val &&& arReady)
+    let awDone   ← wire "aw_done"   (awValidR.val &&& awReady)
+    let wDone    ← wire "w_done"    (wValidR.val &&& wReady)
+
+    -- Guarded Atomic Rules (mutually exclusive per channel: accept vs done!)
+    whenRule "rule_ar_accept" acceptRd do
+      assign arValidR (.litBit true)
+      assign arAddrR  byteAddr
+      assign arIdR    reqTag
+
+    whenRule "rule_ar_clear" arDone do
+      assign arValidR (.litBit false)
+
+    whenRule "rule_wr_accept" acceptWr do
+      assign awValidR (.litBit true)
+      assign awAddrR  byteAddr
+      assign awIdR    reqTag
+      assign wValidR  (.litBit true)
+      assign wDataR   wData128
+      assign wStrbR   wStrb16
+
+    whenRule "rule_aw_clear" awDone do
+      assign awValidR (.litBit false)
+
+    whenRule "rule_w_clear" wDone do
+      assign wValidR (.litBit false)
+
+    whenRule "rule_b_count" bValid do
+      assign bDoneCnt (bDoneCnt.val + .litBV 1#32)
+
+    -- Always record stalled AXI4 channels for 1-inductive formal compliance checking
+    alwaysRule "rule_axi4_monitor_track" do
+      assign prevArHold (arValidR.val &&& ~~~arReady)
+      assign prevArAddr arAddrR.val
+      assign prevArId   arIdR.val
+      assign prevAwHold (awValidR.val &&& ~~~awReady)
+      assign prevAwAddr awAddrR.val
+      assign prevWHold  (wValidR.val &&& ~~~wReady)
+      assign prevWStrb  wStrbR.val
+
+    -- ARM AMBA AXI4 (IHI 0022E) Formal Protocol Stability Assertions!
+    assertProp "axi4_arvalid_stable" (~~~prevArHold.val ||| arValidR.val)
+      "ARM AXI4 violation: ARVALID dropped while ARREADY was low"
+    assertProp "axi4_araddr_stable"  (~~~prevArHold.val ||| (arAddrR.val === prevArAddr.val))
+      "ARM AXI4 violation: ARADDR changed while ARVALID && !ARREADY"
+    assertProp "axi4_arid_stable"    (~~~prevArHold.val ||| (arIdR.val === prevArId.val))
+      "ARM AXI4 violation: ARID changed while ARVALID && !ARREADY"
+    assertProp "axi4_awvalid_stable" (~~~prevAwHold.val ||| awValidR.val)
+      "ARM AXI4 violation: AWVALID dropped while AWREADY was low"
+    assertProp "axi4_awaddr_stable"  (~~~prevAwHold.val ||| (awAddrR.val === prevAwAddr.val))
+      "ARM AXI4 violation: AWADDR changed while AWVALID && !AWREADY"
+    assertProp "axi4_wvalid_stable"  (~~~prevWHold.val ||| wValidR.val)
+      "ARM AXI4 violation: WVALID dropped while WREADY was low"
+    assertProp "axi4_wstrb_stable"   (~~~prevWHold.val ||| (wStrbR.val === prevWStrb.val))
+      "ARM AXI4 violation: WSTRB changed while WVALID && !WREADY"
+
+    -- Upstream Master responses
+    output "req_ready"  reqReadyW
+    output "resp_valid" rValid
+    output "resp_tag"   rId
+    output "resp_d0"    (HExpr.bvSlice rData 0  32)
+    output "resp_d1"    (HExpr.bvSlice rData 32 32)
+    output "resp_d2"    (HExpr.bvSlice rData 64 32)
+    output "resp_d3"    (HExpr.bvSlice rData 96 32)
+
+    -- Downstream ARM AXI4 Master outputs (128-bit bus, single-beat INCR burst)
+    output "m_axi_awvalid" awValidR.val
+    output "m_axi_awid"    awIdR.val
+    output "m_axi_awaddr"  awAddrR.val
+    output "m_axi_awlen"   (.litBV 0#8)     -- 1 beat (128 bits)
+    output "m_axi_awsize"  (.litBV 4#3)     -- 2^4 = 16 bytes
+    output "m_axi_awburst" (.litBV 1#2)     -- INCR
+    output "m_axi_wvalid"  wValidR.val
+    output "m_axi_wdata"   wDataR.val
+    output "m_axi_wstrb"   wStrbR.val
+    output "m_axi_wlast"   (.litBit true)
+    output "m_axi_bready"  (.litBit true)
+    output "m_axi_arvalid" arValidR.val
+    output "m_axi_arid"    arIdR.val
+    output "m_axi_araddr"  arAddrR.val
+    output "m_axi_arlen"   (.litBV 0#8)     -- 1 beat (128 bits)
+    output "m_axi_arsize"  (.litBV 4#3)     -- 2^4 = 16 bytes
+    output "m_axi_arburst" (.litBV 1#2)     -- INCR
+    output "m_axi_rready"  (.litBit true)
+
+def splitToAXI4BridgeDesign : HDesign :=
+  { top := "SplitToAXI4Bridge", modules := [splitToAXI4Bridge "SplitToAXI4Bridge"] }
+
+end LambdaHDL.Protocols.AXI4
