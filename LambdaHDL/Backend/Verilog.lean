@@ -1,0 +1,387 @@
+import LambdaHDL.Core.Type
+import LambdaHDL.Core.Expr
+import LambdaHDL.Core.Module
+
+/-!
+# Standalone Hierarchical SystemVerilog Emitter (`LambdaHDL.Backend.Verilog`)
+
+Emits clean, synthesizable, hierarchical SystemVerilog directly from `LambdaHDL` IR
+(without requiring external tools, compatible with Verilator, Yosys `synth_xilinx`,
+and iverilog):
+- Runs the unconditionally verified `HExpr.opt` pass before emission
+- True hierarchical module definitions + `ChildMod u_inst (...)` instantiations
+- Flattens `Vec n` module ports (`port_0`, `port_1`, ...) to match `firtool` port ABI
+  and maximize Yosys/Verilator compatibility, while using clean unpacked arrays internally
+- Xilinx/FPGA-ready `syncBRAM` (no reset on memory array -> infers `RAMB18E1`)
+  and `combLUT` (combinational read -> distributed LUTRAM)
+- Guarded atomic `if (guard) begin ... end` blocks inside `always_ff @(posedge clock)`
+-/
+
+namespace LambdaHDL.Backend.Verilog
+
+private structure EmitState where
+  nextId : Nat := 0
+  decls  : Array String := #[]
+  assigns : Array String := #[]
+
+private abbrev EmitM := StateM EmitState
+
+private def freshName (pfx : String) : EmitM String := do
+  let st ← get
+  set { st with nextId := st.nextId + 1 }
+  return s!"_{pfx}_{st.nextId}"
+
+private def emitDecl (s : String) : EmitM Unit :=
+  modify fun st => { st with decls := st.decls.push s }
+
+private def emitAssign (s : String) : EmitM Unit :=
+  modify fun st => { st with assigns := st.assigns.push s }
+
+private def clog2 (n : Nat) : Nat :=
+  if n <= 1 then 1 else Nat.log2 (n - 1) + 1
+
+private def isPow2 (n : Nat) : Bool :=
+  n > 0 && (n &&& (n - 1)) == 0
+
+private def svReservedKeywords : List String :=
+  ["buf", "bufif0", "bufif1", "not", "notif0", "notif1", "and", "nand", "or", "nor",
+   "xor", "xnor", "wire", "reg", "logic", "bit", "byte", "int", "integer", "signed",
+   "unsigned", "input", "output", "inout", "module", "endmodule", "assign", "always",
+   "always_ff", "always_comb", "initial", "begin", "end", "if", "else", "case",
+   "default", "for", "while", "repeat", "forever", "function", "task", "return",
+   "parameter", "localparam", "genvar", "generate", "endgenerate", "struct", "enum",
+   "typedef", "union", "package", "import", "export", "interface", "class", "void",
+   "string", "const", "static", "automatic", "ref", "var", "type", "edge", "posedge",
+   "negedge", "time", "real", "event", "table", "primitive", "config", "assert"]
+
+/-- Escape SystemVerilog reserved keywords (such as `buf`, `not`, `and`) safely. -/
+private def svIdent (name : String) : String :=
+  if svReservedKeywords.contains name then s!"_sv_{name}" else name
+
+/-- Flattened scalar port declarations for any `HType` (matches `firtool` `_0`, `_1`, ... ABI). -/
+private def flattenPorts (dir : String) (baseName : String) : HType → List String
+  | .bit => [s!"  {dir} logic {svIdent baseName}"]
+  | .bv w =>
+    let tyStr := if w <= 1 then "logic" else s!"logic [{w - 1}:0]"
+    [s!"  {dir} {tyStr} {svIdent baseName}"]
+  | .vec n el =>
+    (List.range n).flatMap fun i => flattenPorts dir s!"{baseName}_{i}" el
+
+/-- Declare a local SystemVerilog variable/array for an `HType`. -/
+private def svVarDecl (name : String) : HType → String
+  | .bit      => s!"  logic {svIdent name};"
+  | .bv w     => if w <= 1 then s!"  logic {svIdent name};" else s!"  logic [{w - 1}:0] {svIdent name};"
+  | .vec n el =>
+    let dims := collectDims (.vec n el)
+    s!"  {el.toSVScalar} {svIdent name} {dims};"
+where
+  collectDims : HType → String
+    | .vec n el =>
+      let rest := collectDims el
+      if rest.isEmpty then s!"[0:{n - 1}]" else s!"[0:{n - 1}]{rest}"
+    | _ => ""
+
+/-- Emit reset assignment lines for any `HType` value (scalar or `Vec n`). -/
+private def emitResetAssigns (indent : String) (lhs : String) : (t : HType) → t.denote → List String
+  | .bit, b  => [s!"{indent}{lhs} <= 1'b{if b then 1 else 0};"]
+  | .bv w, v => [s!"{indent}{lhs} <= {max w 1}'d{v.toNat};"]
+  | .vec n el, fn =>
+    (List.finRange n).flatMap fun i =>
+      emitResetAssigns indent s!"{lhs}[{i.val}]" el (fn i)
+
+/-- Emit index modulo `n` in SystemVerilog. -/
+private def emitModIdx (n idxW : Nat) (ixExpr : String) : String :=
+  if n <= 1 then
+    "1'b0"
+  else if isPow2 n then
+    let b := clog2 n
+    if idxW <= b then ixExpr
+    else s!"({ixExpr})[{b - 1}:0]"
+  else
+    s!"(({ixExpr}) % {n})"
+
+/-- Emit a SystemVerilog expression for an already-optimized `HExpr`. -/
+private partial def emitExpr : {t : HType} → HExpr t → EmitM String
+  | _, .litBit b => return if b then "1'b1" else "1'b0"
+  | _, .litBV (w := w) v => return s!"{max w 1}'d{v.toNat}"
+  | _, .ref _ name => return svIdent name
+  | _, .bNot a => do return s!"(!({← emitExpr a}))"
+  | _, .bAnd a b => do return s!"(({← emitExpr a}) & ({← emitExpr b}))"
+  | _, .bOr a b => do return s!"(({← emitExpr a}) | ({← emitExpr b}))"
+  | _, .bXor a b => do return s!"(({← emitExpr a}) ^ ({← emitExpr b}))"
+  | _, .bvAdd a b => do return s!"(({← emitExpr a}) + ({← emitExpr b}))"
+  | _, .bvSub a b => do return s!"(({← emitExpr a}) - ({← emitExpr b}))"
+  | _, .bvMul a b => do return s!"(({← emitExpr a}) * ({← emitExpr b}))"
+  | _, .bvAnd a b => do return s!"(({← emitExpr a}) & ({← emitExpr b}))"
+  | _, .bvOr a b => do return s!"(({← emitExpr a}) | ({← emitExpr b}))"
+  | _, .bvXor a b => do return s!"(({← emitExpr a}) ^ ({← emitExpr b}))"
+  | _, .bvNot a => do return s!"(~({← emitExpr a}))"
+  | _, .bvShl a sh => do return s!"(({← emitExpr a}) << ({← emitExpr sh}))"
+  | _, .bvShr a sh => do return s!"(({← emitExpr a}) >> ({← emitExpr sh}))"
+  | _, .bvAshr a sh => do return s!"($unsigned($signed({← emitExpr a}) >>> ({← emitExpr sh})))"
+  | _, .bvEq a b => do return s!"(({← emitExpr a}) == ({← emitExpr b}))"
+  | _, .bvUlt a b => do return s!"(({← emitExpr a}) < ({← emitExpr b}))"
+  | _, .bvSlt a b => do return s!"($signed({← emitExpr a}) < $signed({← emitExpr b}))"
+  | _, .bvSlice (w := w) a lo len => do
+    let sa ← emitExpr a
+    let len' := max len 1
+    if lo >= w then
+      return s!"{len'}'d0"
+    else if lo + len' <= w then
+      -- Bind non-identifier expression to a temporary wire so part-select is always valid SV
+      let tmp ← freshName "sl"
+      emitDecl (svVarDecl tmp (.bv (max w 1)))
+      emitAssign s!"  assign {tmp} = {sa};"
+      return s!"{tmp}[{lo + len' - 1}:{lo}]"
+    else
+      let tmp ← freshName "sl"
+      emitDecl (svVarDecl tmp (.bv (max w 1)))
+      emitAssign s!"  assign {tmp} = {sa};"
+      let padW := lo + len' - w
+      return s!"\{{padW}'d0, {tmp}[{w - 1}:{lo}]}"
+  | _, .bvCat hi lo => do
+    let shi ← emitExpr hi; let slo ← emitExpr lo
+    return s!"\{{shi}, {slo}}"
+  | _, .bvZext (w := w) a outW => do
+    let sa ← emitExpr a
+    let w' := max w 1
+    let ow := max outW 1
+    if ow == w' then return sa
+    else if ow > w' then return s!"\{{ow - w'}'d0, {sa}}"
+    else
+      let tmp ← freshName "zx"
+      emitDecl (svVarDecl tmp (.bv w'))
+      emitAssign s!"  assign {tmp} = {sa};"
+      return s!"{tmp}[{ow - 1}:0]"
+  | _, .bvSext (w := w) a outW => do
+    let sa ← emitExpr a
+    let w' := max w 1
+    let ow := max outW 1
+    if ow == w' then return sa
+    else if ow > w' then
+      let tmp ← freshName "sx"
+      emitDecl (svVarDecl tmp (.bv w'))
+      emitAssign s!"  assign {tmp} = {sa};"
+      let rep := ow - w'
+      return s!"\{\{{rep}\{{tmp}[{w' - 1}]}}, {tmp}}"
+    else
+      let tmp ← freshName "sx"
+      emitDecl (svVarDecl tmp (.bv w'))
+      emitAssign s!"  assign {tmp} = {sa};"
+      return s!"{tmp}[{ow - 1}:0]"
+  | _, .mux (t := t) c tV fV => do
+    let sc ← emitExpr c; let st ← emitExpr tV; let sf ← emitExpr fV
+    match t with
+    | .vec n el =>
+      let tmp ← freshName "vmux"
+      emitDecl (svVarDecl tmp (.vec n el))
+      for i in [0:n] do
+        emitAssign s!"  assign {tmp}[{i}] = ({sc}) ? ({st}[{i}]) : ({sf}[{i}]);"
+      return tmp
+    | _ => return s!"(({sc}) ? ({st}) : ({sf}))"
+  | _, .vecLit (n := n) (el := el) elems => do
+    let tmp ← freshName "vec"
+    emitDecl (svVarDecl tmp (.vec n el))
+    for i in List.finRange n do
+      let se ← emitExpr (elems i)
+      emitAssign s!"  assign {tmp}[{i.val}] = {se};"
+    return tmp
+  | _, .vecGet v i => do
+    let sv ← emitExpr v
+    return s!"{sv}[{i.val}]"
+  | _, .vecIdx (n := n) (idxW := idxW) _ v ix => do
+    let sv ← emitExpr v
+    let six ← emitExpr ix
+    let modIdx := emitModIdx n idxW six
+    return s!"{sv}[{modIdx}]"
+
+/-- Emit flattened port connections for a submodule instantiation. -/
+private def flattenPortConns (portName : String) (exprName : String) : HType → List String
+  | .bit  => [s!"    .{portName}({exprName})"]
+  | .bv _ => [s!"    .{portName}({exprName})"]
+  | .vec n el =>
+    (List.range n).flatMap fun i =>
+      flattenPortConns s!"{portName}_{i}" s!"{exprName}[{i}]" el
+
+/-- Emit internal array bridge assignments for `Vec` input ports (`arr[i] = port_i`). -/
+private def emitVecInputBridge (arrExpr : String) (portName : String) : HType → List String
+  | .bit  => [s!"  assign {arrExpr} = {portName};"]
+  | .bv _ => [s!"  assign {arrExpr} = {portName};"]
+  | .vec n el =>
+    (List.range n).flatMap fun i =>
+      emitVecInputBridge s!"{arrExpr}[{i}]" s!"{portName}_{i}" el
+
+/-- Emit internal array bridge assignments for `Vec` output ports (`port_i = arr[i]`). -/
+private def emitVecOutputBridge (portName : String) (arrExpr : String) : HType → List String
+  | .bit  => [s!"  assign {portName} = {arrExpr};"]
+  | .bv _ => [s!"  assign {portName} = {arrExpr};"]
+  | .vec n el =>
+    (List.range n).flatMap fun i =>
+      emitVecOutputBridge s!"{portName}_{i}" s!"{arrExpr}[{i}]" el
+
+/-- Emit a single `HModule` as synthesizable SystemVerilog. -/
+def emitModule (m : HModule) : String :=
+  let clkPorts := ["  input  logic clock", "  input  logic reset"]
+  let inPorts  := m.inputs.flatMap fun p => flattenPorts "input " p.name p.ty
+  let outPorts := m.outputs.flatMap fun o => flattenPorts "output" o.name o.ty
+  let allPorts := clkPorts ++ inPorts ++ outPorts
+  let header   := s!"module {m.name} (\n" ++ String.intercalate ",\n" allPorts ++ "\n);"
+
+  let bodyAction : EmitM (Array String) := do
+    let mut seqLines : Array String := #[]
+    let mut subLines : Array String := #[]
+    let mut memLines : Array String := #[]
+
+    -- 1. Internal array adapters for `Vec` input ports
+    for p in m.inputs do
+      match p.ty with
+      | .vec _ _ =>
+        emitDecl (svVarDecl p.name p.ty)
+        for l in emitVecInputBridge p.name p.name p.ty do
+          emitAssign l
+      | _ => pure ()
+
+    -- 2. Register declarations
+    for r in m.regs do
+      emitDecl (svVarDecl r.name r.ty)
+
+    -- 3. Local wire declarations
+    for w in m.wires do
+      emitDecl (svVarDecl w.name w.ty)
+
+    -- 4. Memory declarations + BRAM/LUTRAM blocks
+    for mem in m.mems do
+      let depth := 2 ^ mem.addrWidth
+      let dw := max mem.dataWidth 1
+      emitDecl s!"  logic [{dw - 1}:0] {mem.name} [0:{depth - 1}];"
+      emitDecl s!"  logic [{dw - 1}:0] {mem.name}_rdata;"
+
+    -- 5. Submodule output wires + hierarchical instantiations
+    for sub in m.submods do
+      for op in sub.outPorts do
+        emitDecl (svVarDecl s!"{sub.instName}_{op.name}" op.ty)
+      let mut conns : List String := [
+        "    .clock(clock)",
+        "    .reset(reset)"
+      ]
+      for iw in sub.inWires do
+        let exprStr ← emitExpr iw.expr.opt
+        conns := conns ++ flattenPortConns iw.portName exprStr iw.ty
+      for op in sub.outPorts do
+        conns := conns ++ flattenPortConns op.name s!"{sub.instName}_{op.name}" op.ty
+      subLines := subLines.push s!"  {sub.moduleName} {sub.instName} (\n{String.intercalate ",\n" conns}\n  );"
+
+    -- 6. Local wire assignments
+    for w in m.wires do
+      let exprStr ← emitExpr w.expr.opt
+      let wId := svIdent w.name
+      match w.ty with
+      | .vec n _ =>
+        for i in [0:n] do
+          emitAssign s!"  assign {wId}[{i}] = {exprStr}[{i}];"
+      | _ =>
+        emitAssign s!"  assign {wId} = {exprStr};"
+
+    -- 7. Memory read/write logic
+    for mem in m.mems do
+      let rAddrStr ← emitExpr mem.rAddr.opt
+      let wEnStr   ← emitExpr mem.wEn.opt
+      let wAddrStr ← emitExpr mem.wAddr.opt
+      let wDataStr ← emitExpr mem.wData.opt
+      match mem.kind with
+      | .syncBRAM =>
+        memLines := memLines.push "  always_ff @(posedge clock) begin"
+        memLines := memLines.push s!"    if ({wEnStr}) begin"
+        memLines := memLines.push s!"      {mem.name}[{wAddrStr}] <= {wDataStr};"
+        memLines := memLines.push "    end"
+        memLines := memLines.push s!"    {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
+        memLines := memLines.push "  end"
+      | .combLUT =>
+        memLines := memLines.push "  always_ff @(posedge clock) begin"
+        memLines := memLines.push s!"    if ({wEnStr}) begin"
+        memLines := memLines.push s!"      {mem.name}[{wAddrStr}] <= {wDataStr};"
+        memLines := memLines.push "    end"
+        memLines := memLines.push "  end"
+        emitAssign s!"  assign {mem.name}_rdata = {mem.name}[{rAddrStr}];"
+
+    -- 8. Sequential block for registers + guarded atomic rules
+    if !m.regs.isEmpty then
+      seqLines := seqLines.push "  always_ff @(posedge clock) begin"
+      seqLines := seqLines.push "    if (reset) begin"
+      for r in m.regs do
+        for l in emitResetAssigns "      " (svIdent r.name) r.ty r.init do
+          seqLines := seqLines.push l
+      seqLines := seqLines.push "    end else begin"
+      for rule in m.rules do
+        let gOpt := rule.guard.opt
+        match gOpt with
+        | .litBit false => pure ()
+        | .litBit true =>
+          seqLines := seqLines.push s!"      // rule: {rule.name}"
+          for upd in rule.updates do
+            match upd with
+            | .setReg rName ty val =>
+              let vStr ← emitExpr val.opt
+              let rId := svIdent rName
+              match ty with
+              | .vec n _ =>
+                for i in [0:n] do
+                  seqLines := seqLines.push s!"      {rId}[{i}] <= {vStr}[{i}];"
+              | _ =>
+                seqLines := seqLines.push s!"      {rId} <= {vStr};"
+            | .setVecElem rName n idxW _ _ idx val =>
+              let iStr ← emitExpr idx.opt
+              let vStr ← emitExpr val.opt
+              let modIdx := emitModIdx n idxW iStr
+              seqLines := seqLines.push s!"      {svIdent rName}[{modIdx}] <= {vStr};"
+        | _ =>
+          let gStr ← emitExpr gOpt
+          seqLines := seqLines.push s!"      // rule: {rule.name}"
+          seqLines := seqLines.push s!"      if ({gStr}) begin"
+          for upd in rule.updates do
+            match upd with
+            | .setReg rName ty val =>
+              let vStr ← emitExpr val.opt
+              let rId := svIdent rName
+              match ty with
+              | .vec n _ =>
+                for i in [0:n] do
+                  seqLines := seqLines.push s!"        {rId}[{i}] <= {vStr}[{i}];"
+              | _ =>
+                seqLines := seqLines.push s!"        {rId} <= {vStr};"
+            | .setVecElem rName n idxW _ _ idx val =>
+              let iStr ← emitExpr idx.opt
+              let vStr ← emitExpr val.opt
+              let modIdx := emitModIdx n idxW iStr
+              seqLines := seqLines.push s!"        {svIdent rName}[{modIdx}] <= {vStr};"
+          seqLines := seqLines.push "      end"
+      seqLines := seqLines.push "    end"
+      seqLines := seqLines.push "  end"
+
+    -- 9. Output assignments
+    for o in m.outputs do
+      let exprStr ← emitExpr o.expr.opt
+      let oId := svIdent o.name
+      match o.ty with
+      | .vec _ _ =>
+        for l in emitVecOutputBridge oId exprStr o.ty do
+          emitAssign l
+      | _ =>
+        emitAssign s!"  assign {oId} = {exprStr};"
+
+    return subLines ++ memLines ++ seqLines
+
+  let (extraBlocks, st) := bodyAction.run {}
+  let sections := #[header] ++ st.decls ++ st.assigns ++ extraBlocks ++ #["endmodule"]
+  String.intercalate "\n" sections.toList
+
+/-- Emit a complete hierarchical `HDesign` as SystemVerilog (preserving child modules). -/
+def emitDesign (d : HDesign) : String :=
+  let banner := "// Generated by LambdaHDL v0.1 (clean-sheet formally verified Lean 4 HDL)\n\n"
+  banner ++ String.intercalate "\n\n" (d.modules.map emitModule) ++ "\n"
+
+/-- Convenience helper to emit a standalone single `HModule` as SystemVerilog. -/
+def emitSingleModule (m : HModule) : String :=
+  emitDesign { top := m.name, modules := [m] }
+
+end LambdaHDL.Backend.Verilog
