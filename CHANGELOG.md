@@ -2,6 +2,20 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.9.0] — 2026-11-27 (MIT Koika ORAAT Commutativity Soundness & AutoPipeline Substitution Preservation)
+
+### Added
+- **Full MIT Koika / Bluespec ORAAT Commutativity Soundness Proof** ([AutoSchedule.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/AutoSchedule.lean)):
+  - Proved **`regUpdate_commute_of_ne`** (any two `RegUpdate`s targeting distinct registers commute unconditionally across `bit`, `bv w`, and `vec n el`), **`stepRule_commute_of_disjoint_writes`** (disjoint rules commute under `stepRule`), and **`autoSchedule_pair_commutes`** — proving unconditionally (zero `sorry`, `[propext, Quot.sound]`) that **EVERY pair of rules `(rs[i], rs[j])` emitted by `autoScheduleRules` commutes in parallel hardware execution** (either disjoint writes commute directly, or `autoSchedule_conflict_mutex` forces at most one to fire!).
+- **AutoPipeline Stage-Substitution Preservation Proof** ([AutoPipeline.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/AutoPipeline.lean)):
+  - Proved **`substRefs_eval`** (zero `sorry`, `[propext, Quot.sound]`): renaming `.ref` nodes to inter-stage delayed registers preserves exact `HExpr.eval` across all 27 GADT constructors (including `vecLit`, `vecGet`, `vecIdx`) whenever the target stage environment matches the source stage values.
+
+### Verified
+- **38 Zero-`sorry` Lean 4 Theorems** (`Audit.lean`), zero custom axioms.
+- **13/13 Positive Z3 Proofs `unsat` + 3/3 Non-Vacuity Mutants `sat`**.
+- **9/9 Exhaustive Yosys Backend LEC PASS + 1/1 Non-Vacuity LEC Mutant REJECTED**.
+- **3/3 CIRCT `arcilator` LLVM IR compiles + 6/6 C++17 & Verilator (`firtool` + Direct SV) PASS**.
+
 ## [0.8.0] — 2026-11-27 (Bundles, Automatic Rule Scheduler, Timing-Driven AutoPipeline, AsyncFIFO, Pure I/O Miter LEC & CIRCT `arcilator`)
 
 ### Added

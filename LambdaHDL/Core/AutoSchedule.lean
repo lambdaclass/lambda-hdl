@@ -2,6 +2,7 @@ import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
 import LambdaHDL.Core.Schedule
+import LambdaHDL.Proofs.Soundness
 
 /-!
 # Bluespec / MIT Koika Automatic Maximal Rule Scheduler (`LambdaHDL.Core.AutoSchedule`)
@@ -138,5 +139,143 @@ theorem autoSchedule_conflict_mutex (regNames : List String) (rules : List HRule
     WriteConflictMutex env (autoScheduleRules regNames rules) := by
   apply autoScheduleGo_writeConflictMutex
   intro i j hi; simp at hi
+
+/-! ## Full MIT Koika ORAAT Pairwise Commutativity Soundness (`autoSchedule_pair_commutes`)
+
+Proves unconditionally (zero `sorry`) that for ANY two rules `rs[i]`, `rs[j]` (`i < j`)
+emitted by `autoScheduleRules`, executing them in parallel hardware commutes in EITHER order:
+`stepRule readEnv (stepRule readEnv stateEnv rs[i]) rs[j] = stepRule readEnv (stepRule readEnv stateEnv rs[j]) rs[i]`! -/
+
+private theorem setVal_commute_of_ne (env : HEnv) {t1 t2 : HType}
+    (n1 n2 : String) (v1 : t1.denote) (v2 : t2.denote) (hne : n1 ≠ n2) :
+    (env.setVal n1 v1).setVal n2 v2 = (env.setVal n2 v2).setVal n1 v1 := by
+  cases t1 <;> cases t2
+  · exact LambdaHDL.Proofs.setBit_commute env n1 n2 v1 v2 hne
+  · rfl
+  · rfl
+  · rfl
+  · exact LambdaHDL.Proofs.setBV_commute env n1 n2 v1 v2 hne
+  · rfl
+  · rfl
+  · rfl
+  · exact LambdaHDL.Proofs.setVec_commute env n1 n2 v1 v2 hne
+
+private theorem lookup_vec_setVal_ne (env : HEnv) {n : Nat} {el t : HType}
+    (n1 n2 : String) (v : t.denote) (hne : n1 ≠ n2) :
+    (env.setVal n2 v).lookup (.vec n el) n1 = env.lookup (.vec n el) n1 := by
+  cases t with
+  | bit => rfl
+  | bv _ => rfl
+  | vec m el2 =>
+    simp only [HEnv.setVal, HEnv.lookup, HEnv.setVec]
+    split
+    · split
+      · have hb : (n1 == n2) = false := beq_false_of_ne hne
+        simp [hb]
+      · rfl
+    · rfl
+
+/-- Two `RegUpdate`s targeting distinct registers commute unconditionally! -/
+theorem regUpdate_commute_of_ne (readEnv stateEnv : HEnv) (u1 u2 : RegUpdate)
+    (hne : u1.targetName ≠ u2.targetName) :
+    u2.apply readEnv (u1.apply readEnv stateEnv) = u1.apply readEnv (u2.apply readEnv stateEnv) := by
+  cases u1 with
+  | setReg n1 t1 v1 =>
+    cases u2 with
+    | setReg n2 t2 v2 =>
+      exact setVal_commute_of_ne stateEnv n1 n2 (v1.eval readEnv) (v2.eval readEnv) hne
+    | setVecElem n2 m2 iw2 hn2 el2 ix2 v2 =>
+      simp only [RegUpdate.targetName] at hne
+      simp only [RegUpdate.apply]
+      rw [lookup_vec_setVal_ne stateEnv n2 n1 _ (Ne.symm hne)]
+      exact setVal_commute_of_ne stateEnv n1 n2 (v1.eval readEnv) (t2 := .vec m2 el2) _ hne
+  | setVecElem n1 m1 iw1 hn1 el1 ix1 v1 =>
+    cases u2 with
+    | setReg n2 t2 v2 =>
+      simp only [RegUpdate.targetName] at hne
+      simp only [RegUpdate.apply]
+      rw [lookup_vec_setVal_ne stateEnv n1 n2 _ hne]
+      exact setVal_commute_of_ne stateEnv (t1 := .vec m1 el1) n1 n2 _ (v2.eval readEnv) hne
+    | setVecElem n2 m2 iw2 hn2 el2 ix2 v2 =>
+      simp only [RegUpdate.targetName] at hne
+      simp only [RegUpdate.apply]
+      have h1 : (stateEnv.setVec n1 (fun k => if k.val == (ix1.eval readEnv).toNat % m1 then v1.eval readEnv else stateEnv.lookup (.vec m1 el1) n1 k)).lookup (.vec m2 el2) n2 = stateEnv.lookup (.vec m2 el2) n2 :=
+        lookup_vec_setVal_ne stateEnv (t := .vec m1 el1) n2 n1 _ (Ne.symm hne)
+      have h2 : (stateEnv.setVec n2 (fun k => if k.val == (ix2.eval readEnv).toNat % m2 then v2.eval readEnv else stateEnv.lookup (.vec m2 el2) n2 k)).lookup (.vec m1 el1) n1 = stateEnv.lookup (.vec m1 el1) n1 :=
+        lookup_vec_setVal_ne stateEnv (t := .vec m2 el2) n1 n2 _ hne
+      rw [h1, h2]
+      exact LambdaHDL.Proofs.setVec_commute stateEnv n1 n2 _ _ hne
+
+private theorem applyList_commute_single (readEnv : HEnv) (u : RegUpdate) (us : List RegUpdate)
+    (stateEnv : HEnv) (hDisj : ∀ u' ∈ us, u'.targetName ≠ u.targetName) :
+    u.apply readEnv (us.foldl (fun s x => x.apply readEnv s) stateEnv) =
+      us.foldl (fun s x => x.apply readEnv s) (u.apply readEnv stateEnv) := by
+  induction us generalizing stateEnv with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.foldl_cons]
+    have hne : x.targetName ≠ u.targetName := hDisj x List.mem_cons_self
+    rw [ih _ (fun y hy => hDisj y (List.mem_cons_of_mem x hy))]
+    rw [regUpdate_commute_of_ne readEnv stateEnv x u hne]
+
+private theorem applyList_commute (readEnv : HEnv) (us1 us2 : List RegUpdate) (stateEnv : HEnv)
+    (hDisj : ∀ u1 ∈ us1, ∀ u2 ∈ us2, u1.targetName ≠ u2.targetName) :
+    us2.foldl (fun s x => x.apply readEnv s) (us1.foldl (fun s x => x.apply readEnv s) stateEnv) =
+      us1.foldl (fun s x => x.apply readEnv s) (us2.foldl (fun s x => x.apply readEnv s) stateEnv) := by
+  induction us2 generalizing stateEnv with
+  | nil => rfl
+  | cons y ys ih =>
+    simp only [List.foldl_cons]
+    rw [applyList_commute_single readEnv y us1 stateEnv (fun u1 hu1 => hDisj u1 hu1 y List.mem_cons_self)]
+    exact ih _ (fun u1 hu1 u2 hu2 => hDisj u1 hu1 u2 (List.mem_cons_of_mem y hu2))
+
+/-- Any two `HRule`s with disjoint write targets commute under `stepRule`! -/
+theorem stepRule_commute_of_disjoint_writes (readEnv stateEnv : HEnv) (r1 r2 : HRule)
+    (hDisj : ∀ u1 ∈ r1.updates, ∀ u2 ∈ r2.updates, u1.targetName ≠ u2.targetName) :
+    LambdaHDL.stepRule readEnv (LambdaHDL.stepRule readEnv stateEnv r1) r2 =
+      LambdaHDL.stepRule readEnv (LambdaHDL.stepRule readEnv stateEnv r2) r1 := by
+  unfold LambdaHDL.stepRule
+  cases h1 : r1.guard.eval readEnv <;> cases h2 : r2.guard.eval readEnv
+  · rfl
+  · rfl
+  · rfl
+  · simp only [↓reduceIte]
+    exact applyList_commute readEnv r1.updates r2.updates stateEnv hDisj
+
+/-- **MIT Koika / Bluespec ORAAT Commutativity Soundness Theorem (`autoSchedule_pair_commutes`)**:
+    For ANY module's priority-ordered rules scheduled via `autoScheduleRules`, EVERY pair of
+    scheduled rules `(rs[i], rs[j])` (`i < j`) **unconditionally commutes** in hardware execution:
+    - If they write disjoint registers, their updates commute directly;
+    - If they share a target register, `autoSchedule_conflict_mutex` guarantees at most one fires! -/
+theorem autoSchedule_pair_commutes (regNames : List String) (rules : List HRule)
+    (readEnv stateEnv : HEnv) (i j : Nat)
+    (hi : i < (autoScheduleRules regNames rules).length)
+    (hj : j < (autoScheduleRules regNames rules).length) (hij : i < j) :
+    let rs := autoScheduleRules regNames rules
+    LambdaHDL.stepRule readEnv (LambdaHDL.stepRule readEnv stateEnv rs[i]) rs[j] =
+      LambdaHDL.stepRule readEnv (LambdaHDL.stepRule readEnv stateEnv rs[j]) rs[i] := by
+  intro rs
+  by_cases hw : ((ruleWriteRegs rs[i]).any fun x => (ruleWriteRegs rs[j]).contains x) = true
+  · have hMutex := autoSchedule_conflict_mutex regNames rules readEnv i j hi hj hij hw
+    cases hgi : rs[i].guard.eval readEnv with
+    | false =>
+      rw [LambdaHDL.Proofs.stepRule_false readEnv stateEnv rs[i] hgi,
+          LambdaHDL.Proofs.stepRule_false readEnv _ rs[i] hgi]
+    | true =>
+      cases hgj : rs[j].guard.eval readEnv with
+      | false =>
+        rw [LambdaHDL.Proofs.stepRule_false readEnv stateEnv rs[j] hgj,
+            LambdaHDL.Proofs.stepRule_false readEnv _ rs[j] hgj]
+      | true =>
+        exact absurd ⟨hgi, hgj⟩ hMutex
+  · apply stepRule_commute_of_disjoint_writes
+    intro u1 hu1 u2 hu2 heq
+    apply hw
+    rw [List.any_eq_true]
+    refine ⟨u1.targetName, ?_, ?_⟩
+    · simp only [ruleWriteRegs, HRule.targets, List.mem_eraseDups]
+      exact List.mem_map.mpr ⟨u1, hu1, rfl⟩
+    · simp only [ruleWriteRegs, HRule.targets, List.contains_eq_mem, List.mem_eraseDups]
+      exact decide_eq_true (List.mem_map.mpr ⟨u2, hu2, heq.symm⟩)
 
 end LambdaHDL.AutoSchedule

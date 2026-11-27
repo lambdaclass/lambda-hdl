@@ -21,7 +21,11 @@ import LambdaHDL
 #print axioms LambdaHDL.Bundle.BundleSpec.flip_flip
 #print axioms LambdaHDL.AutoSchedule.suppressConflicts_mutex
 #print axioms LambdaHDL.AutoSchedule.autoSchedule_conflict_mutex
+#print axioms LambdaHDL.AutoSchedule.regUpdate_commute_of_ne
+#print axioms LambdaHDL.AutoSchedule.stepRule_commute_of_disjoint_writes
+#print axioms LambdaHDL.AutoSchedule.autoSchedule_pair_commutes
 #print axioms LambdaHDL.AutoPipeline.stageOf_mono
+#print axioms LambdaHDL.AutoPipeline.substRefs_eval
 #print axioms LambdaHDL.StdLib.rrArb4Expr_eq_spec
 #print axioms LambdaHDL.StdLib.rrArb4_grant_is_req
 #print axioms LambdaHDL.StdLib.gray8_roundtrip

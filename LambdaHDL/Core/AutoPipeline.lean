@@ -67,6 +67,104 @@ def substRefs (renameFn : String → String) : {t : HType} → HExpr t → HExpr
   | _, .vecGet v i     => .vecGet (substRefs renameFn v) i
   | _, .vecIdx hn v ix => .vecIdx hn (substRefs renameFn v) (substRefs renameFn ix)
 
+/-- **Substitution Preservation Lemma (`substRefs_eval`)**:
+    Renaming `.ref` nodes inside any `HExpr t` preserves its EXACT value whenever the
+    target environment `env'` agrees with `env` on every renamed free reference! -/
+theorem substRefs_eval (renameFn : String → String) (env env' : HEnv) :
+    {t : HType} → (e : HExpr t) →
+    (∀ nm ty, (nm, ty) ∈ e.freeRefs → env'.lookup ty (renameFn nm) = env.lookup ty nm) →
+    (substRefs renameFn e).eval env' = e.eval env
+  | _, .litBit _,       _ => rfl
+  | _, .litBV _,        _ => rfl
+  | t, .ref _ nm,       h => h nm t (by simp [HExpr.freeRefs])
+  | _, .bNot a,         h => by simp only [substRefs, HExpr.eval, substRefs_eval renameFn env env' a h]
+  | _, .bAnd a b,       h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bOr a b,        h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bXor a b,       h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvAdd a b,      h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvSub a b,      h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvMul a b,      h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvAnd a b,      h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvOr a b,       h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvXor a b,      h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvNot a,        h => by simp only [substRefs, HExpr.eval, substRefs_eval renameFn env env' a h]
+  | _, .bvShl a sh,     h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' sh (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvShr a sh,     h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' sh (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvAshr a sh,    h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' sh (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvEq a b,       h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvUlt a b,      h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvSlt a b,      h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' a (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' b (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvSlice a _ _,  h => by simp only [substRefs, HExpr.eval, substRefs_eval renameFn env env' a h]
+  | _, .bvCat hi lo,    h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' hi (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+        substRefs_eval renameFn env env' lo (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .bvZext a _,     h => by simp only [substRefs, HExpr.eval, substRefs_eval renameFn env env' a h]
+  | _, .bvSext a _,     h => by simp only [substRefs, HExpr.eval, substRefs_eval renameFn env env' a h]
+  | _, .mux c tV fV,    h => by
+    simp only [substRefs, HExpr.eval]
+    rw [substRefs_eval renameFn env env' c  (fun nm ty hm => h nm ty (List.mem_append_left _ (List.mem_append_left _ hm))),
+        substRefs_eval renameFn env env' tV (fun nm ty hm => h nm ty (List.mem_append_left _ (List.mem_append_right _ hm))),
+        substRefs_eval renameFn env env' fV (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+  | _, .vecLit elems,   h => by
+    simp only [substRefs, HExpr.eval]
+    funext i
+    apply substRefs_eval renameFn env env' (elems i)
+    intro nm ty hm
+    apply h nm ty
+    simp only [HExpr.freeRefs, List.mem_flatMap]
+    exact ⟨i, List.mem_finRange i, hm⟩
+  | _, .vecGet v i,     h => by simp only [substRefs, HExpr.eval, substRefs_eval renameFn env env' v h]
+  | _, .vecIdx _ v ix,  h => by
+    simp only [substRefs, HExpr.eval,
+      substRefs_eval renameFn env env' v  (fun nm ty hm => h nm ty (List.mem_append_left _ hm)),
+      substRefs_eval renameFn env env' ix (fun nm ty hm => h nm ty (List.mem_append_right _ hm))]
+
 /-- **Timing-Driven Automatic Pipelining Pass (`autoPipelineModule`)**:
     Takes a pure combinational `HModule` (`m.regs = []`, `m.mems = []`) and a
     `targetDepth : Nat` (max combinational 6-LUT levels per stage).
