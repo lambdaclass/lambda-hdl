@@ -16,4 +16,6 @@ import LambdaHDL
 #print axioms LambdaHDL.Struct.PackedStruct.getField_eval_eq_spec
 #print axioms LambdaHDL.Domain.DSig.add_eval
 #print axioms LambdaHDL.Schedule.conflictFree_writes_disjoint
+#print axioms LambdaHDL.DAG.structEq_sound
+#print axioms LambdaHDL.DAG.evalWires_append
 #print axioms LambdaHDL.Examples.pipelinedMAC4_refines_spec

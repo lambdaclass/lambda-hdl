@@ -125,6 +125,11 @@ def guardedFIFO4 : HModule :=
           .setReg "rptr" (.bv 2) (rptr + .litBV (1#2))
         ] }
     ]
+    asserts := [
+      { name := "fifo_count_bounded"
+        cond := HExpr.bvUle count (.litBV (4#3))
+        msg  := "GuardedFIFO4 occupancy exceeded depth 4" }
+    ]
     outputs := [
       { name := "enq_ready", ty := .bit,   expr := notFull },
       { name := "deq_valid", ty := .bit,   expr := notEmpty },

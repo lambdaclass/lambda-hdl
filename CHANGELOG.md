@@ -2,6 +2,15 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.5.0] — 2026-11-27
+
+### Added
+- **Live Z3 Formal Verification — 16-Cycle BMC + Unbounded $k$-Induction** ([SMT2.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/SMT2.lean), [flake.nix](file:///home/unbalancedparen/projects/lambda-hdl/flake.nix), [Makefile](file:///home/unbalancedparen/projects/lambda-hdl/Makefile)):
+  - Added `z3` to `flake.nix` and `emitKInductionStep` to `SMT2.lean` (starts from arbitrary symbolic state, proving `HAssert` holds for ALL time $t \in [0, \infty)$!).
+  - Added `make bmc` target proving `SkidBuffer32` (`no_skid_when_out_empty`) and `GuardedFIFO4` (`fifo_count_bounded`) **UNSAT** on BOTH 16-cycle BMC and Unbounded $k$-Induction!
+- **Collision-Free Verified Structural DAG CSE (`structEq_sound`)** ([DAG.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/DAG.lean)):
+  - Replaced string-key hashing with total, non-`partial` structural `HExpr` equality `structEq` proved sound by `structEq_sound : structEq e1 e2 = true → e1 = e2` (zero hash collisions possible!).
+
 ## [0.4.0] — 2026-11-27
 
 ### Added

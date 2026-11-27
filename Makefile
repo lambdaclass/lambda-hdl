@@ -1,8 +1,8 @@
-.PHONY: all build gen firtool cppsim verilator audit yosys clean
+.PHONY: all build gen firtool cppsim verilator bmc audit yosys clean
 
 DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop SkidBuffer32 RRArbiter4
 
-all: build gen firtool cppsim verilator audit
+all: build gen firtool cppsim verilator bmc audit
 
 build:
 	lake build
@@ -65,6 +65,15 @@ verilator: firtool
 	  sim/obj_direct_RRArbiter4/VRRArbiter4__ALL.a \
 	  -pthread -o sim/obj_direct_DualCoreTop/run_direct
 	./sim/obj_direct_DualCoreTop/run_direct
+
+bmc: gen
+	@echo "=== Live Z3 Formal Verification: 16-Cycle BMC + Unbounded k-Induction (ALL t >= 0!) ==="
+	@set -e; for f in SkidBuffer32_bmc SkidBuffer32_kind GuardedFIFO4_bmc GuardedFIFO4_kind; do \
+	  res=$$(z3 gen/$$f.smt2); \
+	  echo "  z3 gen/$$f.smt2 -> $$res"; \
+	  if [ "$$res" != "unsat" ]; then echo "[FAIL] $$f returned $$res (expected unsat)!"; exit 1; fi; \
+	done
+	@echo "=== ALL 4 FORMAL SMT-LIB2 PROOFS (BMC + UNBOUNDED k-INDUCTION) RETURNED UNSAT! ==="
 
 audit: build
 	lake env lean LambdaHDL/Proofs/Audit.lean

@@ -44,11 +44,12 @@
           default = pkgs.mkShell {
             packages = with pkgs; [
               leanRelease
-              circt       # firtool 1.161.0: industrial FIRRTL -> SystemVerilog
+              circt       # firtool 1.163.0 + arcilator: industrial FIRRTL -> SV / LLVM-JIT
               verilator
               iverilog
               yosys
               nextpnr
+              z3          # SMT-LIB2 solver for live BMC & Unbounded k-Induction proofs!
               clang
               gcc
               gnumake
