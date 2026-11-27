@@ -258,6 +258,7 @@ def main : IO Unit := do
   let axi4Mod := LambdaHDL.Protocols.AXI4.splitToAXI4Bridge "SplitToAXI4Bridge"
   let axilMod := LambdaHDL.Protocols.AXI4Lite.gpuAXI4LiteCSR "AXI4LiteCSR"
   let mux4Mod := LambdaHDL.Protocols.AXI4Mux4.axi4Mux4 "AXI4Mux4"
+  let burstMod := LambdaHDL.Protocols.AXI4Burst.axi4BurstDMA "AXI4BurstDMA"
   let afifoMod := LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4 "AsyncFIFO4" 32
   -- Exercise Timing-Driven AutoPipeline on a 3-stage chained combinational MAC cone!
   let combChainMod : HModule :=
@@ -280,6 +281,7 @@ def main : IO Unit := do
   for d in [LambdaHDL.Protocols.AXI4.splitToAXI4BridgeDesign,
             LambdaHDL.Protocols.AXI4Lite.gpuAXI4LiteCSRDesign,
             LambdaHDL.Protocols.AXI4Mux4.axi4Mux4Design,
+            LambdaHDL.Protocols.AXI4Burst.axi4BurstDMADesign,
             LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4Design,
             autoPipedDesign] do
     match LambdaHDL.Check.checkDesign d with
@@ -305,6 +307,8 @@ def main : IO Unit := do
   IO.FS.writeFile (outDir / "AXI4LiteCSR_kind.smt2")       (LambdaHDL.Backend.SMT2.emitKInductionStep axilMod 1)
   IO.FS.writeFile (outDir / "AXI4Mux4_bmc.smt2")           (LambdaHDL.Backend.SMT2.emitBMC mux4Mod 16)
   IO.FS.writeFile (outDir / "AXI4Mux4_kind.smt2")          (LambdaHDL.Backend.SMT2.emitKInductionStep mux4Mod 1)
+  IO.FS.writeFile (outDir / "AXI4BurstDMA_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC burstMod 16)
+  IO.FS.writeFile (outDir / "AXI4BurstDMA_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep burstMod 1)
   IO.FS.writeFile (outDir / "AsyncFIFO4_bmc.smt2")         (LambdaHDL.Backend.SMT2.emitBMC afifoMod 16)
 
   -- Emit 2 Positive Z3 Combinational Equivalence Checks (CEC: ALL 2^N inputs!)
@@ -332,6 +336,12 @@ def main : IO Unit := do
         if r.name == "rule_ar_clear" then { r with guard := .ref .bit "ar_valid_r" } else r }
   IO.FS.writeFile (outDir / "Mutant_AXI4Bridge_bug_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC buggyAxi4 4)
+  let buggyBurst : HModule :=
+    { burstMod with
+      rules := burstMod.rules.map fun r =>
+        if r.name == "rule_ar_handshake" then { r with guard := .ref .bit "ar_valid_r" } else r }
+  IO.FS.writeFile (outDir / "Mutant_AXI4BurstDMA_bug_bmc.smt2")
+    (LambdaHDL.Backend.SMT2.emitBMC buggyBurst 4)
   IO.FS.writeFile (outDir / "Mutant_CEC_bug.smt2")
     (LambdaHDL.Backend.SMT2.emitExprEquivCEC "CEC_1bit_bug" arbIn arbE (arbE ^^^ .litBV 1#2))
 

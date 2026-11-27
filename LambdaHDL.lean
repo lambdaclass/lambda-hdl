@@ -17,6 +17,7 @@ import LambdaHDL.StdLib
 import LambdaHDL.Protocols.AXI4
 import LambdaHDL.Protocols.AXI4Lite
 import LambdaHDL.Protocols.AXI4Mux4
+import LambdaHDL.Protocols.AXI4Burst
 import LambdaHDL.Protocols.AsyncFIFO
 import LambdaHDL.Sim.VCD
 import LambdaHDL.Sim.SMTVCD

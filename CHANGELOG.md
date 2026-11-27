@@ -2,6 +2,23 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.10.0] — 2026-11-27 (Z3-Verified 4-Beat 64-Byte `AXI4BurstDMA` IP & GitHub Actions CI)
+
+### Added
+- **Formally Verified 4-Beat 64-Byte ARM AMBA AXI4 Burst DMA Reader (`AXI4BurstDMA`)** ([AXI4Burst.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AXI4Burst.lean)):
+  - Issues true 4-beat `INCR` bursts (`ARLEN = 3`, `ARSIZE = 4` [16 bytes/beat], `ARBURST = 1` = 64 bytes/tile), slashing AXI4 `AR` address handshakes by **4×**.
+  - Proved **`wordToByteAddr_aligned`** (4-byte alignment `[1:0] == 0#2`) and **`wordToByteAddrExpr_eq_spec`** (`rfl`) in Lean 4.
+  - Embedded **6 formal ARM IHI 0022E & burst beat-counter `HAssert`s** proved **UNSAT** by Z3 16-cycle BMC AND Unbounded $k$-Induction (`AXI4BurstDMA_bmc`, `AXI4BurstDMA_kind`), plus non-vacuity mutant `Mutant_AXI4BurstDMA_bug_bmc` caught as **`sat`**!
+  - Proved **Direct SV ≡ CIRCT `firtool` SV** via Yosys 8-cycle pure-I/O miter SAT LEC and compiled cleanly through CIRCT `arcilator` to LLVM IR.
+- **Automated GitHub Actions CI** ([ci.yml](file:///home/unbalancedparen/projects/lambda-hdl/.github/workflows/ci.yml)): runs `nix develop --command make all yosys` on every push and PR.
+
+### Verified
+- **40 Zero-`sorry` Lean 4 Theorems** (`Audit.lean`), zero custom axioms.
+- **15/15 Positive Z3 Proofs `unsat` + 4/4 Non-Vacuity Mutants `sat`**.
+- **10/10 Exhaustive Yosys Pure-I/O Miter Backend LEC PASS + 1/1 Non-Vacuity LEC Mutant REJECTED**.
+- **4/4 CIRCT `arcilator` LLVM IR compiles + 6/6 C++17 & Verilator (`firtool` + Direct SV) PASS**.
+- **Yosys Xilinx 7-Series (`AXI4BurstDMA`)**: **6 LCs**, **61 `FDRE`**, **0 latches**!
+
 ## [0.9.0] — 2026-11-27 (MIT Koika ORAAT Commutativity Soundness & AutoPipeline Substitution Preservation)
 
 ### Added
