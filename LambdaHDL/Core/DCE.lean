@@ -276,27 +276,250 @@ theorem evalWires_idempotent (env : HEnv) (ws : List WireDecl) (hTS : TopSorted 
   evalWires_lookup_idem_helper ws hTS (evalWires env ws) env
     (fun ty nm' hOut => evalWires_lookup_outside env ws ty nm' hOut) t nm
 
+private def loadCombMems (st : ModState) (targetE : HEnv) (mems : List MemDecl) : HEnv :=
+  mems.foldl (fun (env : HEnv) (mem : MemDecl) =>
+    match mem.kind with
+    | .combLUT =>
+      let cur := st.mems mem.name
+      let depth := 2 ^ mem.addrWidth
+      let ra := (mem.rAddr.eval env).toNat % depth
+      let e1 := env.setBV (mem.name ++ "_rdata") (BitVec.ofNat mem.dataWidth (cur.data ra))
+      mem.extraReads.foldl (fun (e : HEnv) (rp : MemReadPort mem.addrWidth) =>
+        let rpa := (rp.rAddr.eval env).toNat % depth
+        e.setBV s!"{mem.name}_{rp.suffix}_rdata" (BitVec.ofNat mem.dataWidth (cur.data rpa))) e1
+    | .syncBRAM => env) targetE
+
+private def applyBVWrites (env : HEnv) (ws : List (Sigma fun (w : Nat) => String × BitVec w)) : HEnv :=
+  ws.foldl (fun e ⟨_, nm, v⟩ => e.setBV nm v) env
+
+private theorem applyBVWrites_lookup_eq (ws : List (Sigma fun (w : Nat) => String × BitVec w))
+    (t : HType) (nm : String) :
+    ∀ e1 e2, e1.lookup t nm = e2.lookup t nm →
+      (applyBVWrites e1 ws).lookup t nm = (applyBVWrites e2 ws).lookup t nm := by
+  induction ws with
+  | nil => intro e1 e2 h; exact h
+  | cons p rest ih =>
+    intro e1 e2 h; rcases p with ⟨w, k, v⟩
+    simp only [applyBVWrites, List.foldl_cons]
+    exact ih _ _ (lookup_setVal_eq_of_eq e1 e2 (t1 := .bv w) k nm v h)
+
+private theorem loadCombMems_same_writes (st : ModState) (S : List String)
+    (mems : List MemDecl)
+    (hMemS : ∀ mem ∈ mems, (∀ p ∈ mem.rAddr.freeRefs, p.1 ∈ S) ∧
+                           (∀ rp ∈ mem.extraReads, ∀ p ∈ rp.rAddr.freeRefs, p.1 ∈ S)) :
+    ∀ e1 e2, EnvAgreeOn S e1 e2 →
+      ∃ ws : List (Sigma fun (w : Nat) => String × BitVec w),
+        loadCombMems st e1 mems = applyBVWrites e1 ws ∧
+        loadCombMems st e2 mems = applyBVWrites e2 ws := by
+  induction mems with
+  | nil =>
+    intro e1 e2 _
+    exact ⟨[], rfl, rfl⟩
+  | cons mem rest ih =>
+    intro e1 e2 hAgr
+    simp only [loadCombMems, List.foldl_cons]
+    have ⟨hRa, hEx⟩ := hMemS mem List.mem_cons_self
+    cases mem.kind with
+    | syncBRAM =>
+      exact ih (fun x hx => hMemS x (List.mem_cons_of_mem mem hx)) e1 e2 hAgr
+    | combLUT =>
+      dsimp only
+      rw [eval_eq_of_envAgreeOn mem.rAddr S e1 e2 hRa hAgr]
+      let v0 : BitVec mem.dataWidth :=
+        BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((mem.rAddr.eval e2).toNat % 2 ^ mem.addrWidth))
+      let w0 : Sigma (fun (w : Nat) => String × BitVec w) := ⟨mem.dataWidth, mem.name ++ "_rdata", v0⟩
+      let extraW : List (Sigma fun (w : Nat) => String × BitVec w) :=
+        mem.extraReads.map fun rp =>
+          ⟨mem.dataWidth, s!"{mem.name}_{rp.suffix}_rdata",
+            BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((rp.rAddr.eval e2).toNat % 2 ^ mem.addrWidth))⟩
+      have hStep : ∀ (rps : List (MemReadPort mem.addrWidth)) (a1 a2 : HEnv),
+          (∀ rp ∈ rps, ∀ p ∈ rp.rAddr.freeRefs, p.1 ∈ S) →
+          (rps.foldl (fun (e : HEnv) (rp : MemReadPort mem.addrWidth) =>
+            e.setBV s!"{mem.name}_{rp.suffix}_rdata"
+              (BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((rp.rAddr.eval e1).toNat % 2 ^ mem.addrWidth)))) a1) =
+          applyBVWrites a1 (rps.map fun rp =>
+            ⟨mem.dataWidth, s!"{mem.name}_{rp.suffix}_rdata",
+              BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((rp.rAddr.eval e2).toNat % 2 ^ mem.addrWidth))⟩) ∧
+          (rps.foldl (fun (e : HEnv) (rp : MemReadPort mem.addrWidth) =>
+            e.setBV s!"{mem.name}_{rp.suffix}_rdata"
+              (BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((rp.rAddr.eval e2).toNat % 2 ^ mem.addrWidth)))) a2) =
+          applyBVWrites a2 (rps.map fun rp =>
+            ⟨mem.dataWidth, s!"{mem.name}_{rp.suffix}_rdata",
+              BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((rp.rAddr.eval e2).toNat % 2 ^ mem.addrWidth))⟩) := by
+        intro rps
+        induction rps with
+        | nil => intro a1 a2 _; exact ⟨rfl, rfl⟩
+        | cons rp rps' ihrp =>
+          intro a1 a2 hrps
+          simp only [List.foldl_cons, List.map_cons, applyBVWrites]
+          rw [eval_eq_of_envAgreeOn rp.rAddr S e1 e2 (hrps rp List.mem_cons_self) hAgr]
+          exact ihrp _ _ (fun x hx => hrps x (List.mem_cons_of_mem rp hx))
+      have ⟨hL, hR⟩ := hStep mem.extraReads (e1.setBV (mem.name ++ "_rdata") v0) (e2.setBV (mem.name ++ "_rdata") v0) hEx
+      have hAgrNext : EnvAgreeOn S (applyBVWrites e1 (w0 :: extraW)) (applyBVWrites e2 (w0 :: extraW)) := by
+        intro ty nm hnm
+        exact applyBVWrites_lookup_eq (w0 :: extraW) ty nm e1 e2 (hAgr ty nm hnm)
+      obtain ⟨wsRest, hw1, hw2⟩ := ih (fun x hx => hMemS x (List.mem_cons_of_mem mem hx)) _ _ hAgrNext
+      refine ⟨(w0 :: extraW) ++ wsRest, ?_, ?_⟩
+      · rw [hL]; change loadCombMems st (applyBVWrites e1 (w0 :: extraW)) rest = _
+        rw [hw1]; unfold applyBVWrites; rw [List.foldl_append]
+      · rw [hR]; change loadCombMems st (applyBVWrites e2 (w0 :: extraW)) rest = _
+        rw [hw2]; unfold applyBVWrites; rw [List.foldl_append]
+
 /-- **Whole-Module Dead-Code Elimination Preservation (`stepModule_dce_eq`)**:
-    For any topologically-sorted flat module (`m.mems = []`, `m.submods = []`),
-    applying `dceModule m` produces the **EXACT SAME `(nextState, outEnv)`** under `stepModule`! -/
+    For ANY topologically-sorted module with arbitrary `syncBRAM` / `combLUT` / `2R1W` / `wStrb` / `ROM`
+    memories (`m.submods = []`, `TopSorted m.wires`), applying `dceModule m` produces the
+    **EXACT SAME `(nextState, outEnv)`** — including all next registers AND all next memory arrays/latches! -/
 theorem stepModule_dce_eq (fuel : Nat) (lookupMod : String → Option HModule)
     (m : HModule) (st : ModState) (inEnv : HEnv)
-    (hNoMems : m.mems = []) (hNoSubs : m.submods = []) (hTS : TopSorted m.wires) :
+    (hNoSubs : m.submods = []) (hTS : TopSorted m.wires) :
     LambdaHDL.stepModule fuel lookupMod (dceModule m) st inEnv =
       LambdaHDL.stepModule fuel lookupMod m st inEnv := by
   unfold LambdaHDL.stepModule dceModule
-  simp only [hNoMems, hNoSubs, List.foldl_nil, List.find?_nil]
-  let env0 := m.inputs.foldl (fun env p => env.setVal (t := p.ty) p.name (inEnv.lookup p.ty p.name)) st.regs
-  have hTSdce : TopSorted (dceWires (moduleLiveRoots m) m.wires) :=
-    topSorted_of_sublist (dceWires_sublist (moduleLiveRoots m) m.wires) hTS
-  have hAgree : EnvAgreeOn (moduleLiveRoots m)
-      (evalWires (evalWires env0 (dceWires (moduleLiveRoots m) m.wires)) (dceWires (moduleLiveRoots m) m.wires))
-      (evalWires (evalWires env0 m.wires) m.wires) := by
+  simp only [hNoSubs, List.foldl_nil]
+  let env0 := m.inputs.foldl (fun (env : HEnv) p => env.setVal (t := p.ty) p.name (inEnv.lookup p.ty p.name)) st.regs
+  let env1 := m.mems.foldl (fun (env : HEnv) (mem : MemDecl) =>
+    match mem.kind with
+    | .syncBRAM =>
+      let cur := st.mems mem.name
+      let e1 := env.setBV (mem.name ++ "_rdata") (BitVec.ofNat mem.dataWidth cur.syncLatch)
+      mem.extraReads.foldl (fun (e : HEnv) (rp : MemReadPort mem.addrWidth) =>
+        e.setBV s!"{mem.name}_{rp.suffix}_rdata"
+          (BitVec.ofNat mem.dataWidth (getExtraLatch cur rp.suffix))) e1
+    | .combLUT => env) env0
+  let dceW := dceWires (moduleLiveRoots m) m.wires
+  have hTSdce : TopSorted dceW := topSorted_of_sublist (dceWires_sublist (moduleLiveRoots m) m.wires) hTS
+  have hEnv2Agree : EnvAgreeOn (moduleLiveRoots m) (evalWires env1 dceW) (evalWires env1 m.wires) :=
+    fun ty nm hnm => dceWires_sound env1 (moduleLiveRoots m) m.wires ty nm hnm
+  have hMemAllSub : ∀ mem ∈ m.mems,
+      (∀ p ∈ mem.rAddr.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
+      (∀ p ∈ mem.rEn.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
+      (∀ p ∈ mem.wEn.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
+      (∀ p ∈ mem.wAddr.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
+      (∀ p ∈ mem.wData.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
+      (∀ rp ∈ mem.extraReads, (∀ p ∈ rp.rAddr.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
+                              (∀ p ∈ rp.rEn.freeRefs, p.1 ∈ moduleLiveRoots m)) ∧
+      (∀ s, mem.wStrb = some s → ∀ p ∈ s.freeRefs, p.1 ∈ moduleLiveRoots m) := by
+    intro mem hmem
+    have hInMem : ∀ p, p ∈ (mem.rAddr.freeRefs ++ mem.rEn.freeRefs ++ mem.wEn.freeRefs ++
+        mem.wAddr.freeRefs ++ mem.wData.freeRefs ++
+        (mem.extraReads.flatMap fun rp => rp.rAddr.freeRefs ++ rp.rEn.freeRefs) ++
+        (match mem.wStrb with | some s => s.freeRefs | none => [])) →
+        p.1 ∈ moduleLiveRoots m := by
+      intro p hp
+      unfold moduleLiveRoots; rw [List.mem_eraseDups]
+      exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+        (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _
+          (List.mem_flatMap.mpr ⟨mem, hmem, List.mem_map.mpr ⟨p, hp, rfl⟩⟩))))))
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+        (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _ hp))))))
+    · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+        (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _ hp))))))
+    · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+        (List.mem_append_left _ (List.mem_append_right _ hp)))))
+    · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+        (List.mem_append_right _ hp))))
+    · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _ hp)))
+    · intro rp hrp
+      constructor
+      · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_right _
+          (List.mem_flatMap.mpr ⟨rp, hrp, List.mem_append_left _ hp⟩)))
+      · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_right _
+          (List.mem_flatMap.mpr ⟨rp, hrp, List.mem_append_right _ hp⟩)))
+    · intro s hs p hp
+      have hp' : p ∈ (match mem.wStrb with | some s => s.freeRefs | none => []) := by rw [hs]; exact hp
+      exact hInMem p (List.mem_append_right _ hp')
+  have hMemCombSub : ∀ mem ∈ m.mems,
+      (∀ p ∈ mem.rAddr.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
+      (∀ rp ∈ mem.extraReads, ∀ p ∈ rp.rAddr.freeRefs, p.1 ∈ moduleLiveRoots m) :=
+    fun mem hmem => ⟨(hMemAllSub mem hmem).1, fun rp hrp => ((hMemAllSub mem hmem).2.2.2.2.2.1 rp hrp).1⟩
+  let env3Dce  := loadCombMems st (evalWires env1 dceW) m.mems
+  let env3Orig := loadCombMems st (evalWires env1 m.wires) m.mems
+  have ⟨combWrites, hW1, hW2⟩ := loadCombMems_same_writes st (moduleLiveRoots m) m.mems hMemCombSub
+    (evalWires env1 dceW) (evalWires env1 m.wires) hEnv2Agree
+  let env3Clean := applyBVWrites env1 combWrites
+  have hAgree : EnvAgreeOn (moduleLiveRoots m) (evalWires env3Dce dceW) (evalWires env3Orig m.wires) := by
     intro ty nm hnm
-    rw [evalWires_idempotent env0 _ hTSdce ty nm, evalWires_idempotent env0 _ hTS ty nm]
-    exact dceWires_sound env0 (moduleLiveRoots m) m.wires ty nm hnm
-  let rDce := evalWires (evalWires env0 (dceWires (moduleLiveRoots m) m.wires)) (dceWires (moduleLiveRoots m) m.wires)
-  let rOrig := evalWires (evalWires env0 m.wires) m.wires
+    have h1 : (evalWires env3Dce dceW).lookup ty nm = (evalWires env3Clean dceW).lookup ty nm :=
+      evalWires_lookup_idem_helper dceW hTSdce env3Dce env3Clean (fun t' nm' hOut => by
+        rw [show env3Dce = applyBVWrites (evalWires env1 dceW) combWrites from hW1]
+        exact applyBVWrites_lookup_eq combWrites t' nm' _ _
+          (evalWires_lookup_outside env1 dceW t' nm' hOut)) ty nm
+    have h2 : (evalWires env3Orig m.wires).lookup ty nm = (evalWires env3Clean m.wires).lookup ty nm :=
+      evalWires_lookup_idem_helper m.wires hTS env3Orig env3Clean (fun t' nm' hOut => by
+        rw [show env3Orig = applyBVWrites (evalWires env1 m.wires) combWrites from hW2]
+        exact applyBVWrites_lookup_eq combWrites t' nm' _ _
+          (evalWires_lookup_outside env1 m.wires t' nm' hOut)) ty nm
+    rw [h1, h2]
+    exact dceWires_sound env3Clean (moduleLiveRoots m) m.wires ty nm hnm
+  let rDce := evalWires env3Dce dceW
+  let rOrig := evalWires env3Orig m.wires
+  have hMemEq :
+      (fun (memName : String) => match m.mems.find? (fun (mem : MemDecl) => mem.name == memName) with
+        | some mem =>
+          let cur := st.mems memName; let depth := 2 ^ mem.addrWidth
+          let rAddr := (mem.rAddr.eval rDce).toNat % depth
+          let rEn := mem.rEn.eval rDce; let wEn := mem.wEn.eval rDce
+          let wAddr := (mem.wAddr.eval rDce).toNat % depth
+          let wData := (mem.wData.eval rDce).toNat
+          let nextData := if wEn then match mem.wStrb with
+            | none => (fun a => if a == wAddr then wData else cur.data a)
+            | some strbExpr =>
+              let merged := applyByteMask (cur.data wAddr) wData (strbExpr.eval rDce).toNat (max (mem.dataWidth / 8) 1)
+              (fun a => if a == wAddr then merged else cur.data a)
+            else cur.data
+          let nextLatch := if rEn then cur.data rAddr else cur.syncLatch
+          let nextExtra := mem.extraReads.map fun (rp : MemReadPort mem.addrWidth) =>
+            (rp.suffix, if rp.rEn.eval rDce then cur.data ((rp.rAddr.eval rDce).toNat % depth) else getExtraLatch cur rp.suffix)
+          ({ data := nextData, syncLatch := nextLatch, extraLatches := nextExtra } : MemRuntime)
+        | none => st.mems memName) =
+      (fun (memName : String) => match m.mems.find? (fun (mem : MemDecl) => mem.name == memName) with
+        | some mem =>
+          let cur := st.mems memName; let depth := 2 ^ mem.addrWidth
+          let rAddr := (mem.rAddr.eval rOrig).toNat % depth
+          let rEn := mem.rEn.eval rOrig; let wEn := mem.wEn.eval rOrig
+          let wAddr := (mem.wAddr.eval rOrig).toNat % depth
+          let wData := (mem.wData.eval rOrig).toNat
+          let nextData := if wEn then match mem.wStrb with
+            | none => (fun a => if a == wAddr then wData else cur.data a)
+            | some strbExpr =>
+              let merged := applyByteMask (cur.data wAddr) wData (strbExpr.eval rOrig).toNat (max (mem.dataWidth / 8) 1)
+              (fun a => if a == wAddr then merged else cur.data a)
+            else cur.data
+          let nextLatch := if rEn then cur.data rAddr else cur.syncLatch
+          let nextExtra := mem.extraReads.map fun (rp : MemReadPort mem.addrWidth) =>
+            (rp.suffix, if rp.rEn.eval rOrig then cur.data ((rp.rAddr.eval rOrig).toNat % depth) else getExtraLatch cur rp.suffix)
+          ({ data := nextData, syncLatch := nextLatch, extraLatches := nextExtra } : MemRuntime)
+        | none => st.mems memName) := by
+    funext memName
+    cases hFind : m.mems.find? (fun mem => mem.name == memName) with
+    | none => rfl
+    | some mem =>
+      have hMemIn : mem ∈ m.mems := List.mem_of_find?_eq_some hFind
+      have ⟨hRa, hRe, hWe, hWa, hWd, hEx, hSt⟩ := hMemAllSub mem hMemIn
+      dsimp only
+      rw [eval_eq_of_envAgreeOn mem.rAddr (moduleLiveRoots m) rDce rOrig hRa hAgree,
+          eval_eq_of_envAgreeOn mem.rEn   (moduleLiveRoots m) rDce rOrig hRe hAgree,
+          eval_eq_of_envAgreeOn mem.wEn   (moduleLiveRoots m) rDce rOrig hWe hAgree,
+          eval_eq_of_envAgreeOn mem.wAddr (moduleLiveRoots m) rDce rOrig hWa hAgree,
+          eval_eq_of_envAgreeOn mem.wData (moduleLiveRoots m) rDce rOrig hWd hAgree]
+      have hExEq : mem.extraReads.map (fun rp =>
+          (rp.suffix, if rp.rEn.eval rDce then (st.mems memName).data ((rp.rAddr.eval rDce).toNat % 2 ^ mem.addrWidth)
+                      else getExtraLatch (st.mems memName) rp.suffix)) =
+        mem.extraReads.map (fun rp =>
+          (rp.suffix, if rp.rEn.eval rOrig then (st.mems memName).data ((rp.rAddr.eval rOrig).toNat % 2 ^ mem.addrWidth)
+                      else getExtraLatch (st.mems memName) rp.suffix)) := by
+        apply List.map_congr_left
+        intro rp hrp
+        have ⟨hRpa, hRpe⟩ := hEx rp hrp
+        rw [eval_eq_of_envAgreeOn rp.rAddr (moduleLiveRoots m) rDce rOrig hRpa hAgree,
+            eval_eq_of_envAgreeOn rp.rEn   (moduleLiveRoots m) rDce rOrig hRpe hAgree]
+      rw [hExEq]
+      cases hStrb : mem.wStrb with
+      | none => rfl
+      | some s =>
+        dsimp only
+        rw [eval_eq_of_envAgreeOn s (moduleLiveRoots m) rDce rOrig (hSt s hStrb) hAgree]
   have hOutEq : ∀ (os : List OutAssign),
       (∀ o ∈ os, ∀ p ∈ o.expr.freeRefs, p.1 ∈ moduleLiveRoots m) →
       os.foldl (fun (env : HEnv) o => env.setVal (t := o.ty) o.name (o.expr.eval rDce)) HEnv.empty =
@@ -382,16 +605,13 @@ theorem stepModule_dce_eq (fuel : Nat) (lookupMod : String → Option HModule)
           (List.mem_append_right _
             (List.mem_flatMap.mpr ⟨r, hr, List.mem_append_right _
               (List.mem_flatMap.mpr ⟨u, hu, List.mem_map.mpr ⟨p, hp, rfl⟩⟩)⟩)))))))
-  cases fuel <;> dsimp only
-  · change (ModState.mk (m.rules.foldl (LambdaHDL.stepRule rDce) st.regs) st.mems st.children,
-            m.outputs.foldl (fun (env : HEnv) o => env.setVal (t := o.ty) o.name (o.expr.eval rDce)) HEnv.empty) =
-           (ModState.mk (m.rules.foldl (LambdaHDL.stepRule rOrig) st.regs) st.mems st.children,
-            m.outputs.foldl (fun (env : HEnv) o => env.setVal (t := o.ty) o.name (o.expr.eval rOrig)) HEnv.empty)
-    rw [hOutEq m.outputs hOutSub, hRuleEq m.rules hRuleSub]
-  · change (ModState.mk (m.rules.foldl (LambdaHDL.stepRule rDce) st.regs) st.mems [],
-            m.outputs.foldl (fun (env : HEnv) o => env.setVal (t := o.ty) o.name (o.expr.eval rDce)) HEnv.empty) =
-           (ModState.mk (m.rules.foldl (LambdaHDL.stepRule rOrig) st.regs) st.mems [],
-            m.outputs.foldl (fun (env : HEnv) o => env.setVal (t := o.ty) o.name (o.expr.eval rOrig)) HEnv.empty)
-    rw [hOutEq m.outputs hOutSub, hRuleEq m.rules hRuleSub]
+  cases fuel <;>
+    · dsimp only
+      apply Prod.ext
+      · dsimp only
+        have hR := hRuleEq m.rules hRuleSub
+        have hM := hMemEq
+        congr 1
+      · exact hOutEq m.outputs hOutSub
 
 end LambdaHDL.DCE

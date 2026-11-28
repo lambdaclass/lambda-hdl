@@ -67,4 +67,6 @@ import LambdaHDL
 #print axioms LambdaHDL.DAG.evalWires_append
 #print axioms LambdaHDL.DAG.cseRewrite_sound
 #print axioms LambdaHDL.DAG.cseExpr_sound
+#print axioms LambdaHDL.DAG.cseWireDecl_sound
+#print axioms LambdaHDL.DAG.cseOutList_sound
 #print axioms LambdaHDL.Examples.pipelinedMAC4_refines_spec

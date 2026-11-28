@@ -1,6 +1,6 @@
-# `lambda-hdl` (λ-HDL) v0.15
+# `lambda-hdl` (λ-HDL) v0.16
 
-**A clean-sheet, formally verified, deeply-embedded Hardware Description Language in Lean 4 — combining Bluespec/Koika Guarded Atomic Rules with a proved full-$N$-rule ORAAT Maximal Scheduler, Fail-Closed SMT2 Verification (`QF_ABV` BRAM Arrays, Prefix-Scoped BMC, Unbounded $k$-Induction, `HCover`, Z3 Spacer IC3/PDR, Non-Circular Assume-Guarantee, & Lean↔SMT2 Diff Oracles), Stuttering Trace Refinement (`Refinement.run_refines`), Whole-Module Soundness Proofs (`stepModule_opt_eq`, `stepModule_dce_eq`, `stepModule_autoSchedule_perm_eq`), True Multi-Clock CDC + `stepModuleDomain` + `.sdc`/`.xdc`, Elastic Backpressured `AutoPipeline`, Arbitrary-Width (`>64b`) C++17 & Compiled CIRCT `arcilator` Simulation (336+ MHz), Exhaustive Non-Vacuous Yosys Backend LEC (incl. Read-Under-Write BRAM & Cold-Reset Uninitialized-BRAM Proofs), Real Lattice ECP5 Post-Route P&R (`nextpnr-ecp5`), and Formally Verified SoC IP (Direct-Mapped Write-Through Cache, AXI4 Full-Burst Bridge/Mux4/DMA/2×2 Crossbar, AXI4-Lite CSR, AXI4-Stream, Dual-Clock AsyncFIFO, UART, SPI, BlackBox).**
+**A clean-sheet, formally verified, deeply-embedded Hardware Description Language in Lean 4 & Verified AI Hardware Synthesis Loop — combining Bluespec/Koika Guarded Atomic Rules with a proved full-$N$-rule ORAAT Maximal Scheduler, Fail-Closed SMT2 Verification (`QF_ABV` BRAM Arrays, Prefix-Scoped BMC, Unbounded $k$-Induction, `HCover`, Z3 Spacer IC3/PDR, Non-Circular Assume-Guarantee, & Lean↔SMT2 Diff Oracles), Stuttering Trace Refinement (`Refinement.run_refines`), Whole-Module Soundness Proofs (`stepModule_opt_eq`, memory-aware `stepModule_dce_eq`, `stepModule_autoSchedule_perm_eq`, `cseWireDecl_sound`, `cseOutList_sound`), True Multi-Clock CDC + `stepModuleDomain` + `.sdc`/`.xdc`, Elastic Backpressured `AutoPipeline`, Arbitrary-Width (`>64b`) C++17 & Compiled CIRCT `arcilator` Simulation (336+ MHz), Exhaustive Non-Vacuous Yosys RTL + Post-Synthesis ECP5 Gate-Level LEC, Real Lattice ECP5 Post-Route P&R (`nextpnr-ecp5`), and a Machine-Readable JSON Closed-Loop Verified PPA Search (`make ai_loop`).**
 
 Built completely from scratch in pure Lean 4 (**zero Sparkle code, zero external Lean dependencies, zero `MetaM` `Lean.Expr` scraping, zero `sorry`, zero `bv_decide`/compiler axioms, zero `panic!`**).
 
@@ -40,10 +40,10 @@ See [docs/COMPARISON_AND_ROADMAP.md](docs/COMPARISON_AND_ROADMAP.md) for a deep 
 
 ---
 
-## Verified End-to-End Results (v0.15)
+## Verified End-to-End Results (v0.16)
 
 ### 1. Machine-Checked Lean 4 Proofs (`make audit`)
-- **67 zero-`sorry` Lean 4 theorems** verified by the strict `make audit` allowlist gate with **PURE Lean kernel axioms ONLY** (`propext`, `Classical.choice`, `Quot.sound` — zero `sorryAx`, zero `_native.bv_decide`, zero `ofReduceBool`, zero compiler warnings).
+- **69 zero-`sorry` Lean 4 theorems** verified by the strict `make audit` allowlist gate with **PURE Lean kernel axioms ONLY** (`propext`, `Classical.choice`, `Quot.sound` — zero `sorryAx`, zero `_native.bv_decide`, zero `ofReduceBool`, zero compiler warnings), including memory-aware `stepModule_dce_eq`, `cseWireDecl_sound`, and `cseOutList_sound`.
 
 ### 2. Live Fail-Closed Z3 Formal Proofs & Adversarial Audit (`make bmc`)
 - **59 Fail-Closed Z3 Runs (all checked for exact output + `rc=0`)**:
@@ -52,10 +52,16 @@ See [docs/COMPARISON_AND_ROADMAP.md](docs/COMPARISON_AND_ROADMAP.md) for a deep 
   - **4/4 Z3 Spacer (IC3/PDR) Unbounded Invariants `sat`** (`SkidBuffer32`, `GuardedFIFO4`, `UARTTx`, `Stateless`) + **1/1 Spacer Mutant `unsat`**.
   - **13/13 Bug-Injection & Adversarial Soundness Mutants Caught as `sat`** (incl. writable-init-RAM $k$-induction, BMC prefix assumption erasure, hierarchical child-assume circularity, compositional contract break at reset/next, and cache store-without-write!).
 
-### 3. Exhaustive Non-Vacuous Backend LEC & Cold-Reset Proofs (`make lec`)
-- **21/21 Designs Proved Equivalent (`Direct SV ≡ CIRCT firtool SV`)**: 18× 8-cycle pure-I/O miter SAT + 2× AutoPipeline `equiv_induct` + **`SyncBRAM256` read-under-write collision SAT miter**!
+### 3. Exhaustive Non-Vacuous RTL + Post-Synthesis Gate-Level LEC & Cold-Reset Proofs (`make lec pnr`)
+- **21/21 Designs Proved RTL-Equivalent (`Direct SV ≡ CIRCT firtool SV`)**: 18× 8-cycle pure-I/O miter SAT + 2× AutoPipeline `equiv_induct` + **`SyncBRAM256` read-under-write collision SAT miter**!
+- **6/6 Designs Proved Gate-Level Equivalent (`RTL ≡ Yosys synth_ecp5 Gate Netlist`)** over real Lattice ECP5 `LUT4`/`TRELLIS_FF`/`TRELLIS_DPR16X4`/`CCU2C` cells (`SkidBuffer32`, `AXISSkid32`, `GuardedFIFO4`, `UARTTx`, `SPIMaster`, `DirectMappedCache16`)!
 - **2/2 Cold-Reset Uninitialized-BRAM Proofs PASS**: proves neither `DirectMappedCache16.sv` nor `DirectMappedCache16_firtool.sv` can report a bogus hit on the first read after reset even with completely unconstrained initial BRAM contents!
 - **1/1 Non-Vacuity LEC Mutant Rejected** (`SkidBuffer32_mutant.sv`).
+
+### 4. Closed-Loop Verified AI Chip Synthesis & PPA Search (`make ai_loop`)
+- **`scripts/eval_design.py`** & **`scripts/ppa_search.py`**: Runs fail-closed Z3 + RTL LEC + Post-Synthesis ECP5 Gate-Level LEC + real `nextpnr-ecp5` P&R with parsed critical-path source/sink feedback into structured JSON (`gen/ai_loop_pareto.json`):
+  - **6/6 Verified IP Blocks Accepted & Ranked**: `SkidBuffer32` (**362.19 MHz**, 70 LUTs), `AXISSkid32` (**328.52 MHz**, 83 LUTs), `GuardedFIFO4` (**307.13 MHz**, 190 LUTs), `DirectMappedCache16` (**170.42 MHz**, 219 LUTs), `UARTTx` (**167.67 MHz**, 68 LUTs), `SPIMaster` (**163.27 MHz**, 67 LUTs).
+  - **1/1 Injected Buggy Mutant (`SkidBuffer32_mutant.sv`) Automatically REJECTED** by the verification gate before ranking!
 
 ### 4. 5-Way Simulation Equivalence & Compiled CIRCT `arcilator` Speed (`make cppsim verilator arcilator`)
 - **16/16 Native C++17 `CppSim` Simulators PASS** (incl. 128-bit `WideBV<128>` `SplitToAXI4Bridge`, `WideProbe` `sext(65→70)` + wide shift saturation + 128-bit BRAM, and 3:2 async dual-clock `AsyncFIFO4DualClk` popping exact `[0xAA000001, 0xAA000002, 0xAA000003]`).
@@ -85,6 +91,7 @@ See [docs/COMPARISON_AND_ROADMAP.md](docs/COMPARISON_AND_ROADMAP.md) for a deep 
 
 ```bash
 nix develop
-make all          # Build Lean + 67 pure-kernel proofs + static/CDC check + FIRRTL/SV/CppSim/VCD/SDC/XDC/SMT2 + firtool + 16 CppSim + 13x2 Verilator + 59 fail-closed Z3 checks + 21 Yosys LEC + 2 cold-reset proofs + 8 arcilator + strict Axiom Audit
-make yosys pnr    # Xilinx 7-Series synthesis + real Lattice ECP5-85F nextpnr-ecp5 post-route place & route
+make all            # Build Lean + 69 pure-kernel proofs + static/CDC check + FIRRTL/SV/CppSim/VCD/SDC/XDC/SMT2 + firtool + 16 CppSim + 13x2 Verilator + 59 fail-closed Z3 checks + 21 Yosys RTL LEC + 2 cold-reset proofs + 8 arcilator + strict Axiom Audit
+make yosys pnr      # Xilinx 7-Series synthesis + 4x Post-Synthesis ECP5 Gate-Level LEC + real Lattice ECP5-85F nextpnr-ecp5 post-route place & route
+make ai_loop        # Run closed-loop verified AI chip synthesis & ECP5 PPA Pareto search -> gen/ai_loop_pareto.json
 ```

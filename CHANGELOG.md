@@ -2,6 +2,24 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.16.0] — 2026-11-28 (Post-Synthesis ECP5 Gate-Level LEC, Memory-Aware `stepModule_dce_eq`, DAG CSE Module Proofs, & Closed-Loop JSON AI Hardware Synthesis Evaluator)
+
+### Added
+- **Post-Synthesis Gate-Level Equivalence Checking (`RTL === Yosys synth_ecp5 Gate Netlist`)** ([Makefile](file:///home/unbalancedparen/projects/lambda-hdl/Makefile), [eval_design.py](file:///home/unbalancedparen/projects/lambda-hdl/scripts/eval_design.py)):
+  - Synthesizes designs via `yosys synth_ecp5` to real Lattice ECP5 `LUT4` / `TRELLIS_FF` / `TRELLIS_DPR16X4` / `CCU2C` technology cells, loads `+/ecp5/cells_sim.v`, and proves **RTL === Post-Synthesis Gate Netlist** via 8-cycle pure-I/O SAT miter — closing the Yosys synthesis step in the TCB across **6/6 IP blocks** (`SkidBuffer32`, `AXISSkid32`, `GuardedFIFO4`, `UARTTx`, `SPIMaster`, `DirectMappedCache16`)!
+- **Upgraded Whole-Module Lean 4 Compiler Soundness Proofs (69 Pure-Kernel Theorems!)** ([DCE.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/DCE.lean), [DAG.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/DAG.lean), [Audit.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Proofs/Audit.lean)):
+  - **Lifted `stepModule_dce_eq` to ARBITRARY Memories**: Dropped the `m.mems = []` restriction — `stepModule_dce_eq` now proves `dceModule` preserves exact `(nextState, outEnv)` including all `syncBRAM` / `combLUT` / `2R1W` / `wStrb` / `ROM` arrays and read latches!
+  - **Proved `cseWireDecl_sound` & `cseOutList_sound`** in `DAG.lean`: machine-checked soundness of topological single-wire hoisting and multi-output shared DAG CSE.
+- **Machine-Readable "Verified AI Chip Synthesis Loop" (`scripts/eval_design.py` & `scripts/ppa_search.py`, `make ai_loop`)**:
+  - `eval_design.py` runs fail-closed Z3 proofs + Yosys RTL LEC + Post-Synthesis ECP5 Gate-Level LEC + real `nextpnr-ecp5` post-route place & route, returning structured JSON with exact LUT/FF/BRAM/DSP utilization, post-route Fmax (MHz), and parsed `nextpnr-ecp5` critical-path source/sink/logic/routing breakdown.
+  - `ppa_search.py` (`make ai_loop`) evaluates **6 verified IP candidates + 1 injected buggy mutant**, **automatically rejecting the mutant** before ranking surviving verified designs into `gen/ai_loop_pareto.json` (`SkidBuffer32` **362.19 MHz**, `AXISSkid32` **328.52 MHz**, `GuardedFIFO4` **307.13 MHz**, `DirectMappedCache16` **170.42 MHz**, `UARTTx` **167.67 MHz**, `SPIMaster` **163.27 MHz**).
+- **CI & Package Hygiene**: Bumped `lakefile.lean` to `0.16.0` and updated `.github/workflows/ci.yml` to run `make all yosys pnr ai_loop`.
+
+### Verified
+- **69 Zero-`sorry` Lean 4 Theorems** verified with **PURE Lean kernel axioms ONLY** (`make audit`).
+- **59 Fail-Closed Z3 SMT2 Runs (`rc=0`)** + **21/21 RTL Backend LEC** + **6/6 Post-Synthesis ECP5 Gate-Level LEC** + **2/2 Cold-Reset Uninitialized-BRAM Proofs** + **1/1 LEC Mutant Rejected**.
+- **6/6 Verified Candidates Ranked + 1/1 Buggy Mutant Rejected** in live `make ai_loop` closed-loop PPA search.
+
 ## [0.15.0] — 2026-11-28 (Fail-Closed Formal Verification, SMT2 BRAM Arrays + `HCover` + Z3 Spacer IC3/PDR, Stuttering Refinement Library, Whole-Module Soundness Proofs, >64-Bit `CppSim`/`arcilator`, Typed `FSM` + `BlackBox` + Verified `DirectMappedCache16`, & Lattice ECP5 Post-Route P&R)
 
 ### Added

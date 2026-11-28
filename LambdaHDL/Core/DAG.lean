@@ -798,6 +798,107 @@ theorem cseExpr_sound {t : HType} (e : HExpr t) (env : HEnv)
     rw [h.2.2.2]
     exact LambdaHDL.Proofs.eval_opt env e
 
+/-- Rewrite a single `WireDecl` in `CSEM`, returning `(hoisted ++ [rewrittenWire])` in strict topological order. -/
+def cseWireDecl (w : WireDecl) : CSEM (List WireDecl) := do
+  let prevLen := (← get).wires.length
+  let e' ← cseRewrite w.expr.opt
+  let added := (← get).wires.drop prevLen
+  return added ++ [{ w with expr := e' }]
+
+/-- Soundness of single-wire DAG CSE (`cseWireDecl_sound`):
+    Evaluating the emitted hoisted wires + rewritten wire from `env` preserves `w.name`'s
+    exact value (`w.expr.eval env`) AND leaves every other non-`_cse_` signal unchanged! -/
+theorem cseWireDecl_sound (w : WireDecl) (env : HEnv) (id0 : Nat)
+    (hFresh : ∀ p ∈ w.expr.opt.freeRefs, ¬hasCsePrefix p.1) :
+    let (ws, _) := (cseWireDecl w).run { nextId := id0 }
+    (evalWires env ws).lookup w.ty w.name = w.expr.eval env ∧
+    (∀ t nm, ¬hasCsePrefix nm → nm ≠ w.name → (evalWires env ws).lookup t nm = env.lookup t nm) := by
+  unfold cseWireDecl
+  have hGood0 : stateGood env ({ nextId := id0, wires := [] } : CSEState) :=
+    ⟨(by intro _ h; cases h), (by intro _ h; cases h), (by intro _ h; cases h)⟩
+  have hSafe0 : exprSafe ({ nextId := id0, wires := [] } : CSEState).wires w.expr.opt :=
+    fun p hp => Or.inl (hFresh p hp)
+  have h := cseRewrite_sound env w.expr.opt { nextId := id0, wires := [] } hGood0 hSafe0
+  cases hr : (cseRewrite w.expr.opt) { nextId := id0, wires := [] } with
+  | mk e' st =>
+    simp only [StateT.run, bind, StateT.bind, get, getThe, MonadStateOf.get, StateT.get,
+      pure, StateT.pure, List.length_nil, List.drop_zero] at h ⊢
+    rw [hr] at h ⊢
+    dsimp only at h ⊢
+    rcases h with ⟨hGood1, _, _, hEv⟩
+    rw [evalWires_append]
+    change ((evalWires env st.wires).setVal (t := w.ty) w.name (e'.eval (evalWires env st.wires))).lookup w.ty w.name =
+        w.expr.eval env ∧
+      ∀ t nm, ¬hasCsePrefix nm → nm ≠ w.name →
+        ((evalWires env st.wires).setVal (t := w.ty) w.name (e'.eval (evalWires env st.wires))).lookup t nm =
+          env.lookup t nm
+    constructor
+    · rw [lookup_setVal_self, hEv]
+      exact LambdaHDL.Proofs.eval_opt env w.expr
+    · intro t nm hNmFresh hNe
+      rw [lookup_setVal_ne _ w.name nm _ hNe]
+      have hOut : ∀ (ws : List WireDecl) (e0 : HEnv),
+          (∀ w0 ∈ ws, hasCsePrefix w0.name) →
+          (evalWires e0 ws).lookup t nm = e0.lookup t nm := by
+        intro ws
+        induction ws with
+        | nil => intro _ _; rfl
+        | cons x xs ih =>
+          intro e0 hx
+          change (evalWires (e0.setVal (t := x.ty) x.name (x.expr.eval e0)) xs).lookup t nm = e0.lookup t nm
+          rw [ih _ (fun y hy => hx y (List.mem_cons_of_mem x hy))]
+          have hneX : nm ≠ x.name := fun heq => hNmFresh (heq ▸ hx x List.mem_cons_self)
+          exact lookup_setVal_ne e0 x.name nm _ hneX
+      exact hOut st.wires env hGood1.1
+
+/-- Apply collision-free automatic DAG CSE across a list of `OutAssign`s against a shared `CSEState`. -/
+def cseOutList : List OutAssign → CSEM (List OutAssign)
+  | [] => return []
+  | o :: rest => do
+    let e' ← cseRewrite o.expr.opt
+    let rest' ← cseOutList rest
+    return { o with expr := e' } :: rest'
+
+/-- **Multi-Output DAG CSE Preservation (`cseOutList_sound`)**:
+    Hoisting shared subexpressions across ALL outputs `os` of a combinational module preserves
+    **100% bit-for-bit identical evaluation of EVERY output** in `os`! -/
+theorem cseOutList_sound (os : List OutAssign) (env : HEnv) (st0 : CSEState)
+    (hGood : stateGood env st0)
+    (hFresh : ∀ o ∈ os, ∀ p ∈ o.expr.opt.freeRefs, ¬hasCsePrefix p.1) :
+    let (os', st1) := (cseOutList os).run st0
+    stateGood env st1 ∧ stateExt st0 st1 ∧
+    ∀ acc : HEnv,
+      os'.foldl (fun (e : HEnv) o => e.setVal (t := o.ty) o.name (o.expr.eval (evalWires env st1.wires))) acc =
+      os.foldl  (fun (e : HEnv) o => e.setVal (t := o.ty) o.name (o.expr.eval env)) acc := by
+  induction os generalizing st0 with
+  | nil =>
+    simp only [cseOutList, StateT.run, pure, StateT.pure, List.foldl_nil]
+    exact ⟨hGood, stateExt_refl st0, fun _ => trivial⟩
+  | cons o rest ih =>
+    simp only [cseOutList, StateT.run, bind, StateT.bind, pure, StateT.pure]
+    have hSafeO : exprSafe st0.wires o.expr.opt :=
+      fun p hp => Or.inl (hFresh o List.mem_cons_self p hp)
+    have ho := cseRewrite_sound env o.expr.opt st0 hGood hSafeO
+    cases hr : (cseRewrite o.expr.opt) st0 with
+    | mk e' st1 =>
+      simp only [StateT.run] at ho; rw [hr] at ho; dsimp only at ho
+      rcases ho with ⟨hG1, hE01, hSe', hEvO⟩
+      have hRest := ih st1 hG1 (fun x hx => hFresh x (List.mem_cons_of_mem o hx))
+      cases hrr : (cseOutList rest) st1 with
+      | mk rest' st2 =>
+        simp only [StateT.run] at hRest ⊢; rw [hrr] at hRest ⊢; dsimp only at hRest ⊢
+        rcases hRest with ⟨hG2, hE12, hFold⟩
+        refine ⟨hG2, stateExt_trans hE01 hE12, fun acc => ?_⟩
+        simp only [List.foldl_cons]
+        have hSt0Fresh : o.expr.opt.eval (evalWires env st0.wires) = o.expr.opt.eval env :=
+          eval_evalWires_of_fresh env st0.wires o.expr.opt fun w hw ty hmem =>
+            hFresh o List.mem_cons_self (w.name, ty) hmem (hGood.1 w hw)
+        have hEqO : e'.eval (evalWires env st2.wires) = o.expr.eval env := by
+          rw [eval_preserved_by_ext env hE12 hSe', hEvO, hSt0Fresh]
+          exact LambdaHDL.Proofs.eval_opt env o.expr
+        rw [hEqO]
+        exact hFold _
+
 /-- Apply collision-free automatic DAG CSE across all wires and outputs of an `HModule`,
     preserving topological wire ordering (every hoisted `_cse_*` wire is emitted immediately
     before the wire or output that references it) and starting IDs past any existing `_cse_` names! -/
@@ -814,18 +915,12 @@ def cseModule (m : HModule) : HModule :=
   let action : CSEM (List WireDecl × List OutAssign) := do
     let mut emittedWires : List WireDecl := []
     for w in m.wires do
-      let prevLen := (← get).wires.length
-      let e' ← cseRewrite w.expr.opt
-      let added := (← get).wires.drop prevLen
-      emittedWires := emittedWires ++ added ++ [{ w with expr := e' }]
-    let mut newOuts : List OutAssign := []
-    for o in m.outputs do
-      let prevLen := (← get).wires.length
-      let e' ← cseRewrite o.expr.opt
-      let added := (← get).wires.drop prevLen
-      emittedWires := emittedWires ++ added
-      newOuts := newOuts ++ [{ o with expr := e' }]
-    return (emittedWires, newOuts)
+      let ws ← cseWireDecl w
+      emittedWires := emittedWires ++ ws
+    let prevOutLen := (← get).wires.length
+    let newOuts ← cseOutList m.outputs
+    let addedOutWires := (← get).wires.drop prevOutLen
+    return (emittedWires ++ addedOutWires, newOuts)
   let ((ws, os), _) := action.run { nextId := initNextId }
   { m with wires := ws, outputs := os }
 

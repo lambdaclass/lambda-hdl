@@ -1,4 +1,4 @@
-.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys pnr clean
+.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys pnr ai_loop clean
 
 DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop SkidBuffer32 RRArbiter4 Sync2R1W256 ByteMaskBRAM256 LookupROM64 CombMACChain_ElasticPipe2 UARTTx SPIMaster DirectMappedCache16
 
@@ -161,11 +161,16 @@ yosys: firtool
 	yosys -p "read_verilog -sv -DSYNTHESIS gen/DirectMappedCache16.sv; synth_xilinx -top DirectMappedCache16 -family xc7; stat" | awk '/=== DirectMappedCache16 ===/,/Estimated number/'
 
 pnr: gen
-	@echo "=== Real Post-Route Lattice ECP5-85F FPGA Place & Route (Yosys synth_ecp5 -> nextpnr-ecp5) ==="
+	@echo "=== Post-Synthesis Gate-Level LEC (RTL === Yosys synth_ecp5 Gate Netlist) & Real Lattice ECP5-85F P&R ==="
 	@set -e; for d in DirectMappedCache16 UARTTx SPIMaster SkidBuffer32; do \
-	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; synth_ecp5 -top $$d -json gen/$${d}_ecp5.json"; \
+	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; synth_ecp5 -top $$d -json gen/$${d}_ecp5.json; write_verilog -noattr gen/$${d}_ecp5_gates.v"; \
+	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; prep -top $$d; memory_map; flatten; rename $$d gold; design -stash gold; read_verilog +/ecp5/cells_sim.v; read_verilog gen/$${d}_ecp5_gates.v; hierarchy -top $$d; proc; memory_map; flatten; opt; rename $$d gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -prove-skip 1 -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter"; \
+	  echo "  [GATE-LEC PASS] RTL gen/$$d.sv === Post-synth_ecp5 Gate Netlist gen/$${d}_ecp5_gates.v (8-cycle SAT miter!)"; \
 	  nextpnr-ecp5 --85k --package CABGA381 --json gen/$${d}_ecp5.json --out-of-context --freq 100 2>&1 | grep -E "Max frequency for clock|TRELLIS_COMB|TRELLIS_FF|DP16KD" | sed "s/^/  [$$d] /"; \
 	done
+
+ai_loop: firtool lec
+	@python3 scripts/ppa_search.py
 
 clean:
 	rm -rf gen sim/obj_*
