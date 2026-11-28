@@ -74,6 +74,7 @@ def axi4Mux4 (modName : String := "AXI4Mux4") : HModule :=
       let _ ← inputBit s!"m{c}_axi_arvalid"
       let _ ← inputBV  s!"m{c}_axi_arid" 8
       let _ ← inputBV  s!"m{c}_axi_araddr" 32
+      let _ ← inputBV  s!"m{c}_axi_arlen" 8
       let _ ← inputBit s!"m{c}_axi_rready"
 
     -- 1 Downstream 128-bit AXI4 Slave/DRAM port (`s_axi_*`, 10-bit widened IDs)
@@ -93,10 +94,11 @@ def axi4Mux4 (modName : String := "AXI4Mux4") : HModule :=
     let rrAr ← reg (ty := .bv 2) "rr_ar_r" 0#2
     let rrWr ← reg (ty := .bv 2) "rr_wr_r" 0#2
 
-    -- Registered downstream AR channel (guarantees ARM IHI 0022E stability!)
+    -- Registered downstream AR channel (guarantees ARM IHI 0022E stability, preserves ARLEN bursts!)
     let arValidR ← reg (ty := .bit)    "ar_valid_r" false
     let arIdR    ← reg (ty := .bv 10)  "ar_id_r"    0#10
     let arAddrR  ← reg (ty := .bv 32)  "ar_addr_r"  0#32
+    let arLenR   ← reg (ty := .bv 8)   "ar_len_r"   0#8
 
     -- Registered downstream AW + W channels (atomic write-pair capture, decoupled downstream handshake!)
     let awValidR ← reg (ty := .bit)    "aw_valid_r" false
@@ -110,6 +112,7 @@ def axi4Mux4 (modName : String := "AXI4Mux4") : HModule :=
     let prevArHold ← reg (ty := .bit)   "prev_ar_hold" false
     let prevArAddr ← reg (ty := .bv 32) "prev_ar_addr" 0#32
     let prevArId   ← reg (ty := .bv 10) "prev_ar_id"   0#10
+    let prevArLen  ← reg (ty := .bv 8)  "prev_ar_len"  0#8
     let prevAwHold ← reg (ty := .bit)   "prev_aw_hold" false
     let prevAwAddr ← reg (ty := .bv 32) "prev_aw_addr" 0#32
     let prevWHold  ← reg (ty := .bit)   "prev_w_hold"  false
@@ -130,6 +133,8 @@ def axi4Mux4 (modName : String := "AXI4Mux4") : HModule :=
       (HExpr.mux4 arGntId (bvRef 8 "m0_axi_arid") (bvRef 8 "m1_axi_arid") (bvRef 8 "m2_axi_arid") (bvRef 8 "m3_axi_arid"))
     let arSelAddr ← wire "ar_sel_addr"
       (HExpr.mux4 arGntId (bvRef 32 "m0_axi_araddr") (bvRef 32 "m1_axi_araddr") (bvRef 32 "m2_axi_araddr") (bvRef 32 "m3_axi_araddr"))
+    let arSelLen  ← wire "ar_sel_len"
+      (HExpr.mux4 arGntId (bvRef 8 "m0_axi_arlen") (bvRef 8 "m1_axi_arlen") (bvRef 8 "m2_axi_arlen") (bvRef 8 "m3_axi_arlen"))
 
     -- Paired AW+W Arbitration (master wins when BOTH its AWVALID and WVALID are high and downstream AW/W idle)
     let wrReq0 := bitRef "m0_axi_awvalid" &&& bitRef "m0_axi_wvalid"
@@ -159,6 +164,7 @@ def axi4Mux4 (modName : String := "AXI4Mux4") : HModule :=
       assign arValidR (.litBit true)
       assign arIdR    (HExpr.bvCat arGntId arSelId)
       assign arAddrR  arSelAddr
+      assign arLenR   arSelLen
       assign rrAr     (arGntId + .litBV 1#2)
 
     whenRule "rule_ar_clear" arDone do
@@ -184,18 +190,21 @@ def axi4Mux4 (modName : String := "AXI4Mux4") : HModule :=
       assign prevArHold (arValidR.val &&& ~~~sArReady)
       assign prevArAddr arAddrR.val
       assign prevArId   arIdR.val
+      assign prevArLen  arLenR.val
       assign prevAwHold (awValidR.val &&& ~~~sAwReady)
       assign prevAwAddr awAddrR.val
       assign prevWHold  (wValidR.val &&& ~~~sWReady)
       assign prevWStrb  wStrbR.val
 
-    -- 7 ARM AMBA AXI4 (IHI 0022E) Formal Protocol Stability Assertions!
+    -- 8 ARM AMBA AXI4 (IHI 0022E) Formal Protocol Stability Assertions!
     assertProp "mux_arvalid_stable" (~~~prevArHold.val ||| arValidR.val)
       "ARM AXI4 Mux4 violation: ARVALID dropped while ARREADY was low"
     assertProp "mux_araddr_stable"  (~~~prevArHold.val ||| (arAddrR.val === prevArAddr.val))
       "ARM AXI4 Mux4 violation: ARADDR changed while ARVALID && !ARREADY"
     assertProp "mux_arid_stable"    (~~~prevArHold.val ||| (arIdR.val === prevArId.val))
       "ARM AXI4 Mux4 violation: ARID changed while ARVALID && !ARREADY"
+    assertProp "mux_arlen_stable"   (~~~prevArHold.val ||| (arLenR.val === prevArLen.val))
+      "ARM AXI4 Mux4 violation: ARLEN changed while ARVALID && !ARREADY"
     assertProp "mux_awvalid_stable" (~~~prevAwHold.val ||| awValidR.val)
       "ARM AXI4 Mux4 violation: AWVALID dropped while AWREADY was low"
     assertProp "mux_awaddr_stable"  (~~~prevAwHold.val ||| (awAddrR.val === prevAwAddr.val))
@@ -244,7 +253,7 @@ def axi4Mux4 (modName : String := "AXI4Mux4") : HModule :=
     output "s_axi_arvalid" arValidR.val
     output "s_axi_arid"    arIdR.val
     output "s_axi_araddr"  arAddrR.val
-    output "s_axi_arlen"   (.litBV 0#8)
+    output "s_axi_arlen"   arLenR.val
     output "s_axi_arsize"  (.litBV 4#3)
     output "s_axi_arburst" (.litBV 1#2)
     output "s_axi_rready"  rReadyMux

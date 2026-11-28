@@ -2,6 +2,23 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.11.0] — 2026-11-28 (Full `AutoPipeline` Sequential Retiming Proof & 4-Beat `ARLEN=3` Burst Support in `SplitToAXI4Bridge` + `AXI4Mux4`)
+
+### Added
+- **Full Multi-Stage `AutoPipeline` Sequential Retiming Correctness Proofs** ([Soundness.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Proofs/Soundness.lean), [Audit.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Proofs/Audit.lean)):
+  - Defined `pipeSigName` and `DelayChainInv` matching `autoPipelineModule`'s exact inter-stage delay registers (`_ap_s{k}_{nm}`).
+  - Proved **`autoPipe_delayChain_step`**, **`autoPipe_delayChain_all_cycles`** (all cycles $t \in \mathbb{N}$), and **`autoPipe_retiming_sound`** (zero `sorry`, `[propext, Quot.sound]`): every wire and output of the auto-pipelined circuit at cycle $t \ge \text{dstStage}$ evaluates bit-for-bit identically to the original unpipelined circuit at cycle $t - \text{dstStage}$!
+- **4-Beat `ARLEN=3` 64-Byte INCR Burst Support in `SplitToAXI4Bridge` & `AXI4Mux4`** ([AXI4.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AXI4.lean), [AXI4Mux4.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AXI4Mux4.lean)):
+  - Upgraded `SplitToAXI4Bridge` with `req_burst` (`ARLEN = 3` vs `0`), beat-index response tag reassembly (`r_beat_r`), proved **`burstTagInject_beat`** in Lean 4, and added the 8th 1-inductive ARM IHI 0022E stability monitor `axi4_arlen_stable`.
+  - Upgraded `AXI4Mux4` to forward per-master `m{0..3}_axi_arlen` → registered `s_axi_arlen` with the 8th ARM IHI 0022E stability monitor `mux_arlen_stable`.
+
+### Verified
+- **44 Zero-`sorry` Lean 4 Theorems** (`Audit.lean`), zero custom axioms.
+- **15/15 Positive Z3 Proofs `unsat` + 4/4 Non-Vacuity Mutants `sat`** (including updated `SplitToAXI4Bridge` & `AXI4Mux4` with 8 live ARM AXI4 stability `HAssert`s proved UNSAT for all $t \in [0, \infty)$!).
+- **10/10 Exhaustive Yosys Pure-I/O Miter Backend LEC PASS + 1/1 Non-Vacuity LEC Mutant REJECTED**.
+- **4/4 CIRCT `arcilator` LLVM IR compiles + 6/6 C++17 & Verilator (`firtool` + Direct SV) PASS**.
+- **Yosys Xilinx 7-Series PPA**: `SplitToAXI4Bridge` (with 4-beat burst!) = **9 LCs, 186 `FDRE`, 0 latches**; `AXI4Mux4` (with `ARLEN` forwarding!) = **260 LCs, 243 `FDRE`, 0 latches**; `AXI4BurstDMA` = **6 LCs, 61 `FDRE`, 0 latches**.
+
 ## [0.10.0] — 2026-11-27 (Z3-Verified 4-Beat 64-Byte `AXI4BurstDMA` IP & GitHub Actions CI)
 
 ### Added

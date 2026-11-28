@@ -14,6 +14,7 @@ import LambdaHDL
 #print axioms LambdaHDL.EHR.ehr2_oraat_sound
 #print axioms LambdaHDL.EHR.ehr3_oraat_sound
 #print axioms LambdaHDL.Protocols.AXI4.expandWordMaskToStrb16_eq_spec
+#print axioms LambdaHDL.Protocols.AXI4.burstTagInject_beat
 #print axioms LambdaHDL.Protocols.AXI4Mux4.axi4IdWiden_master_roundtrip
 #print axioms LambdaHDL.Protocols.AXI4Mux4.axi4IdWiden_tag_roundtrip
 #print axioms LambdaHDL.Protocols.AXI4Burst.wordToByteAddr_aligned
@@ -28,6 +29,9 @@ import LambdaHDL
 #print axioms LambdaHDL.AutoSchedule.autoSchedule_pair_commutes
 #print axioms LambdaHDL.AutoPipeline.stageOf_mono
 #print axioms LambdaHDL.AutoPipeline.substRefs_eval
+#print axioms LambdaHDL.Proofs.autoPipe_delayChain_step
+#print axioms LambdaHDL.Proofs.autoPipe_delayChain_all_cycles
+#print axioms LambdaHDL.Proofs.autoPipe_retiming_sound
 #print axioms LambdaHDL.StdLib.rrArb4Expr_eq_spec
 #print axioms LambdaHDL.StdLib.rrArb4_grant_is_req
 #print axioms LambdaHDL.StdLib.gray8_roundtrip
