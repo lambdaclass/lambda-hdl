@@ -2,6 +2,28 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.14.0] — 2026-11-28 (4-Beat Burst Writes, AXI-Stream, 2×2 AXI4 Crossbar, UART/SPI Peripherals, Compiled `arcilator` C++ Driver & Full README Sync)
+
+### Added
+- **4-Beat `AWLEN=3` / `WLAST` Burst Write Support in `SplitToAXI4Bridge`** ([AXI4.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AXI4.lean)):
+  - Supports both 4-beat `ARLEN=3` reads AND 4-beat `AWLEN=3` / `WLAST` writes with zero port-API breakage (`lambda-gpu` 100% compatible!), adding `axi4_awlen_stable` and `axi4_wlast_stable` (**10 live 1-inductive ARM IHI 0022E `HAssert`s** proved `unsat` for all $t \ge 0$, **13 LCs** in Yosys Xilinx 7-Series!).
+- **Formally Verified ARM AMBA AXI4-Stream (`AXIS`) IP Library** ([AXIS.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AXIS.lean)):
+  - Added `axisBundleSpec`, zero-bubble `AXISSkid32` (4 live stability `HAssert`s), and 32b→64b streaming packer `AXISWidthUp32to64` (handles odd-beat `TLAST` flush + `TKEEP`, 3 live stability `HAssert`s, **79 LCs, 111 `FDRE`**) — both proved `unsat` by Z3 16-cycle BMC & unbounded $k$-induction + Yosys pure-I/O miter LEC!
+- **Formally Verified 2×2 Full-Burst ARM AMBA AXI4 Crossbar (`AXI4Crossbar2x2`)** ([AXI4Crossbar.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AXI4Crossbar.lean)):
+  - Address-mapped 2-Master × 2-Slave full-burst crossbar (`ARLEN`/`AWLEN`/`WLAST`) with parallel independent per-slave arbitration, proved lossless `8b → 9b` ID widening (`xbarId_master_roundtrip`, `xbarId_tag_roundtrip`), and **12 live 1-inductive ARM IHI 0022E stability `HAssert`s** proved `unsat` by Z3 BMC + unbounded $k$-induction + Yosys LEC (**405 LCs, 280 FFs**, 0 latches)!
+- **Formally Verified SoC Serial Peripherals (`UARTTx`, `SPIMaster`)** ([Peripherals.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/Peripherals.lean)):
+  - 8N1 `UARTTx` (**36 LCs, 30 FFs**, 3 formal `HAssert`s + mutant `Mutant_UARTTx_bug_bmc` caught `sat`) and full-duplex CPOL=0/CPHA=0 `SPIMaster` (**34 LCs, 31 `FDRE`**, 3 formal `HAssert`s) — both proved `unsat` for all $t \ge 0$, 4-way bit-exact across Lean ≡ CppSim ≡ Verilator (`firtool` + Direct SV) ≡ `arcilator`, AND Yosys LEC PASS!
+- **Built-in Native Compiled CIRCT `arcilator` C++ Execution Driver** ([gen_arc_header.py](file:///home/unbalancedparen/projects/lambda-hdl/scripts/gen_arc_header.py), [tb_arcilator.cpp](file:///home/unbalancedparen/projects/lambda-hdl/sim/tb_arcilator.cpp), [Makefile](file:///home/unbalancedparen/projects/lambda-hdl/Makefile)):
+  - Compiles FIRRTL → HW MLIR → `arcilator` LLVM IR → `clang++ -O3` native executable and verifies **6/6 models bit-exact** against Lean golden vectors (`PipelinedMAC4` **340.44 MHz sim**, `GuardedFIFO4`, `SkidBuffer32`, `RRArbiter4`, `UARTTx`, `SPIMaster`).
+- **Full `README.md` Sync**: Updated all architecture tables, Z3 proof matrices, Yosys LEC/PPA tables, and `arcilator` benchmarks to **v0.14**.
+
+### Verified
+- **57 Zero-`sorry` Lean 4 Theorems** (`Audit.lean`), zero custom axioms, zero compiler warnings.
+- **12/12 Designs 4-Way Bit-for-Bit Verified** (Lean ≡ CppSim ≡ CIRCT `firtool` Verilator ≡ Direct SV Verilator) + **6/6 Native Compiled CIRCT `arcilator` LLVM Models Bit-Exact** (**340.44 MHz sim**).
+- **31/31 Positive Z3 Proofs `unsat` + 7/7 Non-Vacuity Mutants `sat` + 1/1 Static CDC Violation Rejected**.
+- **19/19 Exhaustive Yosys Backend LEC PASS + 1/1 Non-Vacuity LEC Mutant REJECTED**.
+- **100% Backward Compatible with `lambda-gpu` v2.7** (verified end-to-end with `make proofs gen verilator cec bmc lec`).
+
 ## [0.13.0] — 2026-11-28 (True Multi-Clock CDC + Static Checker + SDC/XDC, Elastic Backpressured `AutoPipeline`, & 2R1W/Byte-Masked/ROM Memories)
 
 ### Added

@@ -13,6 +13,8 @@
 #include "VByteMaskBRAM256.h"
 #include "VLookupROM64.h"
 #include "VCombMACChain_ElasticPipe2.h"
+#include "VUARTTx.h"
+#include "VSPIMaster.h"
 
 #include "../gen/golden_vectors.h"
 
@@ -266,6 +268,47 @@ static int test_elastic_pipe() {
   return 0;
 }
 
+static int test_uart() {
+  VUARTTx dut;
+  dut.reset = 1; dut.tx_valid = 0; dut.tx_data = 0;
+  tick(&dut);
+  dut.reset = 0;
+  int n = sizeof(kUARTVectors) / sizeof(kUARTVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kUARTVectors[i];
+    dut.tx_valid = v.tx_valid; dut.tx_data = v.tx_data;
+    dut.eval();
+    if (dut.tx_ready != v.exp_tx_ready || dut.tx_busy != v.exp_tx_busy || dut.tx_out != v.exp_tx_out) {
+      std::printf("[FAIL] UARTTx cyc %d\n", i);
+      return 1;
+    }
+    tick(&dut);
+  }
+  std::printf("[PASS] UARTTx         : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
+static int test_spi() {
+  VSPIMaster dut;
+  dut.reset = 1; dut.start = 0; dut.tx_byte = 0; dut.miso = 0;
+  tick(&dut);
+  dut.reset = 0;
+  int n = sizeof(kSPIVectors) / sizeof(kSPIVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kSPIVectors[i];
+    dut.start = v.start; dut.tx_byte = v.tx_byte; dut.miso = v.miso;
+    dut.eval();
+    if (dut.sclk != v.exp_sclk || dut.mosi != v.exp_mosi || dut.cs_n != v.exp_cs_n ||
+        dut.busy != v.exp_busy || dut.rx_valid != v.exp_rx_valid || dut.rx_byte != v.exp_rx_byte) {
+      std::printf("[FAIL] SPIMaster cyc %d\n", i);
+      return 1;
+    }
+    tick(&dut);
+  }
+  std::printf("[PASS] SPIMaster      : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv);
   int rc = 0;
@@ -279,8 +322,10 @@ int main(int argc, char** argv) {
   rc |= test_bmram();
   rc |= test_rom();
   rc |= test_elastic_pipe();
+  rc |= test_uart();
+  rc |= test_spi();
   if (rc == 0) {
-    std::printf("=== ALL 10 LAMBDA-HDL DESIGNS PASSED BIT-FOR-BIT VERIFICATION ===\n");
+    std::printf("=== ALL 12 LAMBDA-HDL DESIGNS PASSED BIT-FOR-BIT VERIFICATION ===\n");
   }
   return rc;
 }

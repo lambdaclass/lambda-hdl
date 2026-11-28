@@ -19,6 +19,8 @@ import LambdaHDL
 #print axioms LambdaHDL.Protocols.AXI4Mux4.axi4IdWiden_tag_roundtrip
 #print axioms LambdaHDL.Protocols.AXI4Burst.wordToByteAddr_aligned
 #print axioms LambdaHDL.Protocols.AXI4Burst.wordToByteAddrExpr_eq_spec
+#print axioms LambdaHDL.Protocols.AXI4Crossbar.xbarId_master_roundtrip
+#print axioms LambdaHDL.Protocols.AXI4Crossbar.xbarId_tag_roundtrip
 #print axioms LambdaHDL.Protocols.AsyncFIFO.gray3_roundtrip
 #print axioms LambdaHDL.Bundle.PortDir.flip_flip
 #print axioms LambdaHDL.Bundle.BundleSpec.flip_flip

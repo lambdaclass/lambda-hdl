@@ -12,6 +12,8 @@
 #include "../gen/Sim_ByteMaskBRAM256.hpp"
 #include "../gen/Sim_LookupROM64.hpp"
 #include "../gen/Sim_CombMACChain_ElasticPipe2.hpp"
+#include "../gen/Sim_UARTTx.hpp"
+#include "../gen/Sim_SPIMaster.hpp"
 #include "../gen/golden_vectors.h"
 
 static int test_mac() {
@@ -209,6 +211,45 @@ static int test_elastic_pipe() {
   return 0;
 }
 
+static int test_uart() {
+  Sim_UARTTx dut;
+  dut.reset();
+  int n = sizeof(kUARTVectors) / sizeof(kUARTVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kUARTVectors[i];
+    dut.tx_valid = v.tx_valid; dut.tx_data = v.tx_data;
+    dut.eval();
+    if ((uint8_t)dut.tx_ready != v.exp_tx_ready || (uint8_t)dut.tx_busy != v.exp_tx_busy ||
+        (uint8_t)dut.tx_out != v.exp_tx_out) {
+      std::printf("[FAIL] CppSim UARTTx cyc %d\n", i);
+      return 1;
+    }
+    dut.tick();
+  }
+  std::printf("[PASS] CppSim UARTTx        : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
+static int test_spi() {
+  Sim_SPIMaster dut;
+  dut.reset();
+  int n = sizeof(kSPIVectors) / sizeof(kSPIVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kSPIVectors[i];
+    dut.start = v.start; dut.tx_byte = v.tx_byte; dut.miso = v.miso;
+    dut.eval();
+    if ((uint8_t)dut.sclk != v.exp_sclk || (uint8_t)dut.mosi != v.exp_mosi ||
+        (uint8_t)dut.cs_n != v.exp_cs_n || (uint8_t)dut.busy != v.exp_busy ||
+        (uint8_t)dut.rx_valid != v.exp_rx_valid || dut.rx_byte != v.exp_rx_byte) {
+      std::printf("[FAIL] CppSim SPIMaster cyc %d\n", i);
+      return 1;
+    }
+    dut.tick();
+  }
+  std::printf("[PASS] CppSim SPIMaster     : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
 int main() {
   int rc = 0;
   rc |= test_mac();
@@ -221,8 +262,10 @@ int main() {
   rc |= test_bmram();
   rc |= test_rom();
   rc |= test_elastic_pipe();
+  rc |= test_uart();
+  rc |= test_spi();
   if (rc == 0) {
-    std::printf("=== ALL 10 LAMBDA-HDL NATIVE C++17 SIMULATORS PASSED BIT-FOR-BIT ===\n");
+    std::printf("=== ALL 12 LAMBDA-HDL NATIVE C++17 SIMULATORS PASSED BIT-FOR-BIT ===\n");
   }
   return rc;
 }
