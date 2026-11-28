@@ -12,7 +12,7 @@ gen: build
 	lake exe lambda-hdl-gen
 
 firtool: gen
-	set -e; for d in $(DESIGNS) CDCSync2FF SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AsyncFIFO4 CombMACChain_Pipe2; do \
+	set -e; for d in $(DESIGNS) CDCSync2FF SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AsyncFIFO4 CombMACChain_Pipe2 DualSkidTop ContractGate; do \
 	  firtool --format=fir --disable-all-randomization --strip-debug-info --verification-flavor=if-else-fatal --lowering-options=disallowLocalVariables gen/$$d.fir -o gen/$${d}_firtool.sv; \
 	done
 	@echo "=== Checking true hierarchy in gen/DualCoreTop_firtool.sv ==="
@@ -67,23 +67,23 @@ verilator: firtool
 	./sim/obj_direct_DualCoreTop/run_direct
 
 bmc: gen
-	@echo "=== Live Z3 Formal Verification: 13 BMC/k-Induction + 2 CEC (ALL MUST BE UNSAT) ==="
-	@set -e; for f in SkidBuffer32_bmc SkidBuffer32_kind GuardedFIFO4_bmc GuardedFIFO4_kind SplitToAXI4Bridge_bmc SplitToAXI4Bridge_kind AXI4LiteCSR_bmc AXI4LiteCSR_kind AXI4Mux4_bmc AXI4Mux4_kind AXI4BurstDMA_bmc AXI4BurstDMA_kind AsyncFIFO4_bmc CEC_VecMACCore_cse CEC_RRArb4_opt; do \
+	@echo "=== Live Z3 Formal Verification: 18 BMC/k-Induction/Hierarchical/Compositional + 3 CEC (ALL MUST BE UNSAT) ==="
+	@set -e; for f in SkidBuffer32_bmc SkidBuffer32_kind GuardedFIFO4_bmc GuardedFIFO4_kind SplitToAXI4Bridge_bmc SplitToAXI4Bridge_kind AXI4LiteCSR_bmc AXI4LiteCSR_kind AXI4Mux4_bmc AXI4Mux4_kind AXI4BurstDMA_bmc AXI4BurstDMA_kind AsyncFIFO4_bmc DualSkidTop_hier_bmc DualSkidTop_hier_kind ContractGate_bmc ContractGate_kind ContractWrap_comp_kind CEC_VecMACCore_cse CEC_RRArb4_opt CEC_DeadWire_dce; do \
 	  res=$$(z3 gen/$$f.smt2 | head -n 1); \
 	  echo "  [POS] z3 gen/$$f.smt2 -> $$res"; \
 	  if [ "$$res" != "unsat" ]; then echo "[FAIL] $$f returned $$res (expected unsat)!"; exit 1; fi; \
 	done
-	@echo "=== Non-Vacuity Mutant Bug-Injection Audit (4 Buggy Circuits — ALL MUST BE SAT!) ==="
-	@set -e; for f in Mutant_SkidBuffer32_bug_bmc Mutant_AXI4Bridge_bug_bmc Mutant_AXI4BurstDMA_bug_bmc Mutant_CEC_bug; do \
+	@echo "=== Non-Vacuity Mutant Bug-Injection Audit (6 Buggy Circuits — ALL MUST BE SAT!) ==="
+	@set -e; for f in Mutant_SkidBuffer32_bug_bmc Mutant_DualSkidTop_hier_bmc Mutant_ContractGate_noassume_bmc Mutant_AXI4Bridge_bug_bmc Mutant_AXI4BurstDMA_bug_bmc Mutant_CEC_bug; do \
 	  res=$$(z3 gen/$$f.smt2 | head -n 1); \
 	  echo "  [NEG] z3 gen/$$f.smt2 -> $$res (bug caught!)"; \
 	  if [ "$$res" != "sat" ]; then echo "[FAIL] Mutant $$f returned $$res (expected sat — vacuous proof risk!)"; exit 1; fi; \
 	done
-	@echo "=== ALL 15 POSITIVE PROOFS UNSAT + ALL 4 BUGGY MUTANTS CAUGHT AS SAT! ==="
+	@echo "=== ALL 21 POSITIVE PROOFS UNSAT + ALL 6 BUGGY MUTANTS CAUGHT AS SAT! ==="
 
 lec: firtool
 	@echo "=== Exhaustive Non-Vacuous Backend LEC (Yosys Pure I/O Miter SAT: Direct SV === CIRCT firtool SV!) ==="
-	@set -e; for d in PipelinedMAC4 GuardedFIFO4 SkidBuffer32 RRArbiter4 SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AsyncFIFO4; do \
+	@set -e; for d in PipelinedMAC4 GuardedFIFO4 SkidBuffer32 RRArbiter4 SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AsyncFIFO4 DualSkidTop ContractGate; do \
 	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; prep -top $$d; memory_map; flatten; rename $$d gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/$${d}_firtool.sv; prep -top $$d; memory_map; flatten; rename $$d gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter"; \
 	  echo "  [LEC PASS] Direct gen/$$d.sv === CIRCT gen/$${d}_firtool.sv (8-cycle pure I/O miter SAT proved!)"; \
 	done

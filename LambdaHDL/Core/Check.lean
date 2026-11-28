@@ -118,9 +118,11 @@ def checkModule (m : HModule) : Except String Unit := do
         | some (_, rTy) =>
           if rTy != .vec n el then
             throw s!"[{m.name}.rule.{r.name}] Vector register '{rName}' type mismatch: declared {repr rTy}, expected {repr (HType.vec n el)}"
-  -- Check assertions & outputs
+  -- Check assertions, assumptions & outputs
   for a in m.asserts do
     checkRefsInScope s!"{m.name}.assert.{a.name}" scope a.cond.freeRefs
+  for a in m.assumes do
+    checkRefsInScope s!"{m.name}.assume.{a.name}" scope a.cond.freeRefs
   for o in m.outputs do
     checkRefsInScope s!"{m.name}.out.{o.name}" scope o.expr.freeRefs
 

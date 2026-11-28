@@ -6,6 +6,7 @@ import LambdaHDL.Core.Check
 import LambdaHDL.Core.Pipeline
 import LambdaHDL.Core.Struct
 import LambdaHDL.Core.DAG
+import LambdaHDL.Core.DCE
 import LambdaHDL.Core.Estimate
 import LambdaHDL.Core.Domain
 import LambdaHDL.Core.Schedule

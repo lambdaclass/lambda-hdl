@@ -27,6 +27,13 @@ import LambdaHDL
 #print axioms LambdaHDL.AutoSchedule.regUpdate_commute_of_ne
 #print axioms LambdaHDL.AutoSchedule.stepRule_commute_of_disjoint_writes
 #print axioms LambdaHDL.AutoSchedule.autoSchedule_pair_commutes
+#print axioms LambdaHDL.AutoSchedule.foldl_perm_of_pairwise_commute
+#print axioms LambdaHDL.AutoSchedule.autoSchedule_pairwise_commute
+#print axioms LambdaHDL.AutoSchedule.autoSchedule_perm_sound
+#print axioms LambdaHDL.AutoSchedule.autoSchedule_reverse_sound
+#print axioms LambdaHDL.DCE.eval_eq_of_envAgreeOn
+#print axioms LambdaHDL.DCE.dceWires_sound
+#print axioms LambdaHDL.DCE.dceWires_eval_expr_sound
 #print axioms LambdaHDL.AutoPipeline.stageOf_mono
 #print axioms LambdaHDL.AutoPipeline.substRefs_eval
 #print axioms LambdaHDL.Proofs.autoPipe_delayChain_step

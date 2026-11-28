@@ -278,4 +278,91 @@ theorem autoSchedule_pair_commutes (regNames : List String) (rules : List HRule)
     · simp only [ruleWriteRegs, HRule.targets, List.contains_eq_mem, List.mem_eraseDups]
       exact decide_eq_true (List.mem_map.mpr ⟨u2, hu2, heq.symm⟩)
 
+/-! ## Full $N$-Rule ORAAT Order-Independence Theorem (`autoSchedule_perm_sound`)
+
+Lifts pairwise rule commutativity (`autoSchedule_pair_commutes`) to **ARBITRARY permutations
+of ALL $N$ scheduled rules**: ANY execution order of `autoScheduleRules regNames rules`
+produces the **EXACT SAME next-cycle hardware register state `HEnv`**! -/
+
+private theorem pairwise_of_perm {α : Type} {R : α → α → Prop}
+    (hSymm : ∀ a b, R a b → R b a) :
+    ∀ {l1 l2 : List α}, List.Perm l1 l2 → List.Pairwise R l1 → List.Pairwise R l2 := by
+  intro l1 l2 hPerm
+  induction hPerm with
+  | nil => intro h; exact h
+  | cons x hp ih =>
+    intro h
+    rcases List.pairwise_cons.mp h with ⟨hAll, hTail⟩
+    exact List.pairwise_cons.mpr ⟨fun y hy => hAll y (hp.symm.subset hy), ih hTail⟩
+  | swap x y l =>
+    intro h
+    rcases List.pairwise_cons.mp h with ⟨hY, hTail⟩
+    rcases List.pairwise_cons.mp hTail with ⟨hX, hL⟩
+    refine List.pairwise_cons.mpr ⟨?_, List.pairwise_cons.mpr ⟨?_, hL⟩⟩
+    · intro z hz
+      rcases List.mem_cons.mp hz with rfl | hzl
+      · exact hSymm _ _ (hY x List.mem_cons_self)
+      · exact hX z hzl
+    · intro z hzl
+      exact hY z (List.mem_cons_of_mem x hzl)
+  | trans _ _ ih1 ih2 =>
+    intro h; exact ih2 (ih1 h)
+
+/-- General permutation invariance of `List.foldl` whenever all pairs in `l1` commute under `f`. -/
+theorem foldl_perm_of_pairwise_commute {α β : Type} (f : β → α → β) :
+    ∀ {l1 l2 : List α},
+      List.Pairwise (fun a b => ∀ s, f (f s a) b = f (f s b) a) l1 →
+      List.Perm l1 l2 →
+      ∀ s, l1.foldl f s = l2.foldl f s := by
+  intro l1 l2 hP hPerm
+  induction hPerm with
+  | nil => intro _; rfl
+  | cons x hp ih =>
+    intro s
+    simp only [List.foldl_cons]
+    exact ih (List.pairwise_cons.mp hP).2 (f s x)
+  | swap x y l =>
+    intro s
+    simp only [List.foldl_cons]
+    have hYX : ∀ s0, f (f s0 y) x = f (f s0 x) y :=
+      (List.pairwise_cons.mp hP).1 x List.mem_cons_self
+    rw [hYX s]
+  | trans h1 h2 ih1 ih2 =>
+    intro s
+    have hSymm : ∀ a b : α, (∀ s0, f (f s0 a) b = f (f s0 b) a) → (∀ s0, f (f s0 b) a = f (f s0 a) b) :=
+      fun _ _ h s0 => (h s0).symm
+    have hP2 := pairwise_of_perm hSymm h1 hP
+    exact (ih1 hP s).trans (ih2 hP2 s)
+
+/-- Every pair in `autoScheduleRules regNames rules` commutes under `stepRule readEnv`. -/
+theorem autoSchedule_pairwise_commute (regNames : List String) (rules : List HRule)
+    (readEnv : HEnv) :
+    List.Pairwise
+      (fun r1 r2 => ∀ s, LambdaHDL.stepRule readEnv (LambdaHDL.stepRule readEnv s r1) r2 =
+                         LambdaHDL.stepRule readEnv (LambdaHDL.stepRule readEnv s r2) r1)
+      (autoScheduleRules regNames rules) := by
+  rw [List.pairwise_iff_getElem]
+  intro i j hi hj hij s
+  exact autoSchedule_pair_commutes regNames rules readEnv s i j hi hj hij
+
+/-- **Full $N$-Rule MIT Koika / Bluespec ORAAT Order-Independence Theorem (`autoSchedule_perm_sound`)**:
+    For **ANY** permutation `rs'` of `autoScheduleRules regNames rules`, folding `stepRule readEnv`
+    over `rs'` yields the **EXACT SAME next-cycle register state `HEnv`**! -/
+theorem autoSchedule_perm_sound (regNames : List String) (rules : List HRule)
+    (readEnv stateEnv : HEnv) (rs' : List HRule)
+    (hPerm : List.Perm (autoScheduleRules regNames rules) rs') :
+    rs'.foldl (LambdaHDL.stepRule readEnv) stateEnv =
+      (autoScheduleRules regNames rules).foldl (LambdaHDL.stepRule readEnv) stateEnv :=
+  (foldl_perm_of_pairwise_commute (LambdaHDL.stepRule readEnv)
+    (autoSchedule_pairwise_commute regNames rules readEnv) hPerm stateEnv).symm
+
+/-- **Reverse-Order Corollary (`autoSchedule_reverse_sound`)**:
+    Running the auto-scheduled rules in completely reversed order produces the exact same next state! -/
+theorem autoSchedule_reverse_sound (regNames : List String) (rules : List HRule)
+    (readEnv stateEnv : HEnv) :
+    (autoScheduleRules regNames rules).reverse.foldl (LambdaHDL.stepRule readEnv) stateEnv =
+      (autoScheduleRules regNames rules).foldl (LambdaHDL.stepRule readEnv) stateEnv :=
+  autoSchedule_perm_sound regNames rules readEnv stateEnv
+    (autoScheduleRules regNames rules).reverse (List.reverse_perm _).symm
+
 end LambdaHDL.AutoSchedule

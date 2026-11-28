@@ -365,7 +365,7 @@ def emitModule (m : HModule) : String :=
       seqLines := seqLines.push "    end"
       seqLines := seqLines.push "  end"
 
-    -- 9. Synchronous formal assertions (`HAssert`, guarded by `SYNTHESIS` macro for Yosys)
+    -- 9. Synchronous formal assertions (`HAssert`) & assumptions (`HAssume`)
     if !m.asserts.isEmpty then
       seqLines := seqLines.push "  `ifndef SYNTHESIS"
       seqLines := seqLines.push "  always_ff @(posedge clock) begin"
@@ -375,6 +375,17 @@ def emitModule (m : HModule) : String :=
         seqLines := seqLines.push s!"      if (!({condStr})) begin"
         seqLines := seqLines.push s!"        $fatal(1, \"[LambdaHDL ASSERT FAIL] {m.name}.{a.name}: {a.msg}\");"
         seqLines := seqLines.push "      end"
+      seqLines := seqLines.push "    end"
+      seqLines := seqLines.push "  end"
+      seqLines := seqLines.push "  `endif"
+    if !m.assumes.isEmpty then
+      seqLines := seqLines.push "  `ifdef FORMAL"
+      seqLines := seqLines.push "  always_ff @(posedge clock) begin"
+      seqLines := seqLines.push "    if (!reset) begin"
+      for a in m.assumes do
+        let condStr ← emitExpr a.cond.opt
+        seqLines := seqLines.push s!"      // assume {a.name}: {a.msg}"
+        seqLines := seqLines.push s!"      assume ({condStr});"
       seqLines := seqLines.push "    end"
       seqLines := seqLines.push "  end"
       seqLines := seqLines.push "  `endif"

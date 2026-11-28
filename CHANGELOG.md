@@ -2,6 +2,26 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.12.0] — 2026-11-28 (Typed Handles, `HAssume` + Hierarchical/Compositional SMT2, Full $N$-Rule ORAAT & Verified DCE)
+
+### Added
+- **Zero-String-Typo Typed Handles & Compile-Time Port Verification** ([Builder.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Builder.lean)):
+  - Added typed `Sig ty` (`inputSig`, `wireSig`), `MemRef aw dw`, and compile-time-indexed `TypedSubMod child` (`submodTyped`, `SubInputWire.bind`, `TypedSubMod.out`, `SubModHandle.outChecked`) whose port names and `HType`s are statically checked at Lean compile time by `decide`!
+- **First-Class Assume-Guarantee Contracts (`HAssume`) & Hierarchical/Compositional SMT2 Verification** ([Module.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Module.lean), [Check.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Check.lean), [SMT2.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/SMT2.lean), [Verilog.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/Verilog.lean)):
+  - Added `HAssume` (`assumeProp` in `ModuleM`) checked in `Check.checkModule`, emitted under `` `ifdef FORMAL `` in SystemVerilog, and enforced across all cycles in SMT2 BMC and unbounded $k$-induction.
+  - Added **`emitDesignBMC`** and **`emitDesignKInductionStep`** for full hierarchical multi-module SMT2 unrolling across arbitrarily nested `SubModInst`s (`DualSkidTop_hier_bmc`, `DualSkidTop_hier_kind` → `unsat`, plus child-bug mutant `Mutant_DualSkidTop_hier_bmc` → `sat`!).
+  - Added **`emitCompositionalKInduction`** abstracting child submodules by their verified interface `HAssume`/`HAssert` contracts (`ContractWrap_comp_kind` → `unsat`, plus `ContractGate_bmc`, `ContractGate_kind` → `unsat`, and dropped-assumption mutant `Mutant_ContractGate_noassume_bmc` → `sat`!).
+- **Full $N$-Rule MIT Koika / Bluespec ORAAT Order-Independence Theorem** ([AutoSchedule.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/AutoSchedule.lean)):
+  - Proved **`foldl_perm_of_pairwise_commute`**, **`autoSchedule_pairwise_commute`**, **`autoSchedule_perm_sound`** (ANY permutation of `autoScheduleRules` yields the exact same next-cycle `HEnv`!), and **`autoSchedule_reverse_sound`** — zero `sorry`!
+- **Verified Dead-Code Elimination Pass (`LambdaHDL.Core.DCE`)** ([DCE.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/DCE.lean)):
+  - Implemented backward-liveness dead-wire pruning (`dceWires`, `dceModule`) with machine-checked **`eval_eq_of_envAgreeOn`**, **`dceWires_sound`**, and **`dceWires_eval_expr_sound`** (zero `sorry`), plus live Z3 CEC (`CEC_DeadWire_dce` → `unsat`).
+
+### Verified
+- **51 Zero-`sorry` Lean 4 Theorems** (`Audit.lean`), zero custom axioms.
+- **21/21 Positive Z3 Proofs `unsat` + 6/6 Non-Vacuity Mutants `sat`**.
+- **12/12 Exhaustive Yosys Pure-I/O Miter Backend LEC PASS + 1/1 Non-Vacuity LEC Mutant REJECTED**.
+- **4/4 CIRCT `arcilator` LLVM IR compiles + 6/6 C++17 & Verilator (`firtool` + Direct SV) PASS + 7/7 Yosys Xilinx 7-Series synthesis PASS**.
+
 ## [0.11.0] — 2026-11-28 (Full `AutoPipeline` Sequential Retiming Proof & 4-Beat `ARLEN=3` Burst Support in `SplitToAXI4Bridge` + `AXI4Mux4`)
 
 ### Added

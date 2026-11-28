@@ -294,10 +294,13 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
             let modIdx := emitModIdx n idxW idxStr
             emitStmt s!"      connect {rName}[{modIdx}], {valStr}"
 
-    -- 9. Synchronous formal assertions (`HAssert`)
+    -- 9. Synchronous formal assertions (`HAssert`) & assume-guarantee contracts (`HAssume`)
     for a in m.asserts do
       let condStr ← emitExpr "    " a.cond.opt
       emitStmt s!"    assert(clock, {condStr}, not(reset), \"{a.msg}\") : {a.name}"
+    for a in m.assumes do
+      let condStr ← emitExpr "    " a.cond.opt
+      emitStmt s!"    ; formal assume {a.name} ({a.msg}): {condStr}"
 
     -- 10. Module output assignments
     for o in m.outputs do

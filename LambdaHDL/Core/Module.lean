@@ -108,6 +108,16 @@ structure HAssert where
 def HAssert.opt (a : HAssert) : HAssert :=
   { a with cond := a.cond.opt }
 
+/-- Synchronous formal environmental assumption (`assume(cond)` when `!reset`) for
+    assume-guarantee verification and compositional SMT2 proofs. -/
+structure HAssume where
+  name : String
+  cond : HExpr .bit
+  msg  : String
+
+def HAssume.opt (a : HAssume) : HAssume :=
+  { a with cond := a.cond.opt }
+
 /-- Input wiring entry for a submodule instance (`childPort := parentExpr`). -/
 structure SubInputWire where
   portName : String
@@ -140,6 +150,7 @@ structure HModule where
   submods : List SubModInst     := []
   rules   : List HRule          := []
   asserts : List HAssert        := []
+  assumes : List HAssume        := []
 
 /-- Optimize all expressions inside an `HModule` via the verified `HExpr.opt` pass. -/
 def HModule.opt (m : HModule) : HModule :=
@@ -151,7 +162,8 @@ def HModule.opt (m : HModule) : HModule :=
     submods := m.submods.map fun sub =>
       { sub with inWires := sub.inWires.map fun iw => { iw with expr := iw.expr.opt } }
     rules   := m.rules.map HRule.opt
-    asserts := m.asserts.map HAssert.opt }
+    asserts := m.asserts.map HAssert.opt
+    assumes := m.assumes.map HAssume.opt }
 
 /-- Hierarchical hardware design: bottom-up list of unique modules + top module name. -/
 structure HDesign where

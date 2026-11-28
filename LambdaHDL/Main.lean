@@ -311,7 +311,96 @@ def main : IO Unit := do
   IO.FS.writeFile (outDir / "AXI4BurstDMA_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep burstMod 1)
   IO.FS.writeFile (outDir / "AsyncFIFO4_bmc.smt2")         (LambdaHDL.Backend.SMT2.emitBMC afifoMod 16)
 
-  -- Emit 2 Positive Z3 Combinational Equivalence Checks (CEC: ALL 2^N inputs!)
+  -- v0.12: Hierarchical Multi-Module SMT2 + Typed SubMod Handles + Assume-Guarantee Contracts + Verified DCE
+  let dualSkidTop : HModule :=
+    LambdaHDL.Builder.buildModule "DualSkidTop" do
+      let v0 ← LambdaHDL.Builder.inputBit "in0_valid"
+      let d0 ← LambdaHDL.Builder.inputBV  "in0_data" 32
+      let r0 ← LambdaHDL.Builder.inputBit "out0_ready"
+      let v1 ← LambdaHDL.Builder.inputBit "in1_valid"
+      let d1 ← LambdaHDL.Builder.inputBV  "in1_data" 32
+      let r1 ← LambdaHDL.Builder.inputBit "out1_ready"
+      -- Compile-time checked port bindings & output lookups via TypedSubMod!
+      let u0 ← LambdaHDL.Builder.submodTyped "u_s0" skidMod [
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_valid" v0 (by decide),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_data" d0 (by decide),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "out_ready" r0 (by decide)
+      ]
+      let u1 ← LambdaHDL.Builder.submodTyped "u_s1" skidMod [
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_valid" v1 (by decide),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_data" d1 (by decide),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "out_ready" r1 (by decide)
+      ]
+      let ov0 := u0.out "out_valid" .bit (by decide)
+      let ov1 := u1.out "out_valid" .bit (by decide)
+      let ir0 := u0.out "in_ready" .bit (by decide)
+      let ir1 := u1.out "in_ready" .bit (by decide)
+      let anyV ← LambdaHDL.Builder.wire "any_valid" (ov0 ||| ov1)
+      -- Joint hierarchical property: whenever either channel is backpressured (`!in_ready`), it MUST have valid data!
+      LambdaHDL.Builder.assertProp "dual_skid_liveness"
+        ((.bOr ir0 ov0) &&& (.bOr ir1 ov1))
+        "DualSkidTop: stalled channel must hold valid output"
+      LambdaHDL.Builder.output "any_valid_out" anyV
+      LambdaHDL.Builder.output "out0_valid" ov0
+      LambdaHDL.Builder.output "out1_valid" ov1
+      LambdaHDL.Builder.output "in0_ready" ir0
+      LambdaHDL.Builder.output "in1_ready" ir1
+  let dualSkidDesign : HDesign := { top := "DualSkidTop", modules := [skidMod, dualSkidTop] }
+  match LambdaHDL.Check.checkDesign dualSkidDesign with
+  | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for DualSkidTop: {err}"
+  | .ok () => pure ()
+  IO.FS.writeFile (outDir / "DualSkidTop.fir") (LambdaHDL.Backend.FIRRTL.emitDesign dualSkidDesign)
+  IO.FS.writeFile (outDir / "DualSkidTop.sv")  (LambdaHDL.Backend.Verilog.emitDesign dualSkidDesign)
+  IO.FS.writeFile (outDir / "DualSkidTop_hier_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitDesignBMC dualSkidDesign 8)
+  IO.FS.writeFile (outDir / "DualSkidTop_hier_kind.smt2") (LambdaHDL.Backend.SMT2.emitDesignKInductionStep dualSkidDesign 2)
+
+  -- Assume-Guarantee Contract module (`HAssume` + `HAssert`) & Compositional k-Induction
+  let contractGate : HModule :=
+    LambdaHDL.Builder.buildModule "ContractGate" do
+      let reqV ← LambdaHDL.Builder.inputBit "req_valid"
+      let reqA ← LambdaHDL.Builder.inputBV  "req_addr" 8
+      let lastA ← LambdaHDL.Builder.reg (ty := .bv 8) "last_addr_r" 0#8
+      let lastV ← LambdaHDL.Builder.reg (ty := .bit) "last_valid_r" false
+      -- Environmental contract: caller guarantees req_addr < 16 whenever req_valid = 1!
+      LambdaHDL.Builder.assumeProp "req_addr_bounded"
+        ((~~~reqV) ||| (.bvUlt reqA (.litBV 16#8)))
+        "Environment must issue req_addr < 16"
+      LambdaHDL.Builder.whenRule "rule_latch" reqV do
+        LambdaHDL.Builder.assign lastA reqA
+        LambdaHDL.Builder.assign lastV (.litBit true)
+      -- Guarantee: latched address is ALWAYS < 16 (unbounded t >= 0!)
+      LambdaHDL.Builder.assertProp "last_addr_bounded"
+        ((~~~lastV.val) ||| (.bvUlt lastA.val (.litBV 16#8)))
+        "Latched address must remain < 16"
+      LambdaHDL.Builder.output "out_valid" lastV.val
+      LambdaHDL.Builder.output "out_addr" lastA.val
+  let contractWrap : HModule :=
+    LambdaHDL.Builder.buildModule "ContractWrap" do
+      let en ← LambdaHDL.Builder.inputBit "en"
+      let rawIdx ← LambdaHDL.Builder.inputBV "raw_idx" 8
+      -- Mask input to [0..15] to discharge child `ContractGate`'s `HAssume`!
+      let safeIdx ← LambdaHDL.Builder.wire "safe_idx" (rawIdx &&& .litBV 15#8)
+      let uG ← LambdaHDL.Builder.submodTyped "u_gate" contractGate [
+        LambdaHDL.Builder.SubInputWire.bind contractGate "req_valid" en (by decide),
+        LambdaHDL.Builder.SubInputWire.bind contractGate "req_addr" safeIdx (by decide)
+      ]
+      LambdaHDL.Builder.output "out_valid" (uG.out "out_valid" .bit (by decide))
+      LambdaHDL.Builder.output "out_addr"  (uG.out "out_addr" (.bv 8) (by decide))
+  let contractDesign : HDesign := { top := "ContractWrap", modules := [contractGate, contractWrap] }
+  match LambdaHDL.Check.checkDesign contractDesign with
+  | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for ContractWrap: {err}"
+  | .ok () => pure ()
+  IO.FS.writeFile (outDir / "ContractGate.fir") (LambdaHDL.Backend.FIRRTL.emitSingleModule contractGate)
+  IO.FS.writeFile (outDir / "ContractGate.sv")  (LambdaHDL.Backend.Verilog.emitSingleModule contractGate)
+  IO.FS.writeFile (outDir / "ContractGate_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC contractGate 12)
+  IO.FS.writeFile (outDir / "ContractGate_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep contractGate 1)
+  IO.FS.writeFile (outDir / "ContractWrap_comp_kind.smt2") (LambdaHDL.Backend.SMT2.emitCompositionalKInduction contractDesign 1)
+  -- Non-vacuity mutant: dropping `HAssume` from `ContractGate` MUST fail (`sat`)!
+  let noAssumeGate : HModule := { contractGate with assumes := [] }
+  IO.FS.writeFile (outDir / "Mutant_ContractGate_noassume_bmc.smt2")
+    (LambdaHDL.Backend.SMT2.emitBMC noAssumeGate 4)
+
+  -- Emit 3 Positive Z3 Combinational Equivalence Checks (CEC: ALL 2^N inputs!)
   let cseMod := LambdaHDL.DAG.cseModule (vecMACCore 4)
   match LambdaHDL.Check.checkModule cseMod with
   | .error e => throw <| IO.userError s!"[lambda-hdl-gen] DAG CSE check failed: {e}"
@@ -322,12 +411,29 @@ def main : IO Unit := do
   let arbE := rrArb4Expr (.ref (.bv 4) "req") (.ref (.bv 2) "rr")
   IO.FS.writeFile (outDir / "CEC_RRArb4_opt.smt2")
     (LambdaHDL.Backend.SMT2.emitExprEquivCEC "RRArb4_vs_opt" arbIn arbE arbE.opt)
+  -- Verified DCE pass test: add dead wires and confirm `dceModule` eliminates them + Z3 CEC proves equivalence!
+  let deadWireMod : HModule :=
+    LambdaHDL.Builder.buildModule "DeadWireDemo" do
+      let x ← LambdaHDL.Builder.inputBV "x" 32
+      let y ← LambdaHDL.Builder.inputBV "y" 32
+      let dead1 ← LambdaHDL.Builder.wire "dead_mul" (x * y)
+      let _dead2 ← LambdaHDL.Builder.wire "dead_add" (dead1 + .litBV 7#32)
+      let live1 ← LambdaHDL.Builder.wire "live_xor" (x ^^^ y)
+      LambdaHDL.Builder.output "out" (live1 + x)
+  let dceCleaned := LambdaHDL.DCE.dceModule deadWireMod
+  if dceCleaned.wires.length != 1 then
+    throw <| IO.userError s!"[lambda-hdl-gen] DCE expected 1 live wire, got {dceCleaned.wires.length}"
+  IO.FS.writeFile (outDir / "CEC_DeadWire_dce.smt2")
+    (LambdaHDL.Backend.SMT2.emitModuleEquivCEC "DeadWireDemo_vs_DCE" deadWireMod dceCleaned "out")
 
-  -- Emit 3 Non-Vacuity Mutant Bug-Rejection Checks (Z3 MUST return `sat`!) + Live CEX->VCD!
+  -- Emit 6 Non-Vacuity Mutant Bug-Rejection Checks (Z3 MUST return `sat`!) + Live CEX->VCD!
   let buggySkid : HModule :=
     { skidMod with
       rules := skidMod.rules.map fun r =>
         if r.name == "rule_capture_skid" then { r with guard := .litBit true } else r }
+  let buggyDualDesign : HDesign := { top := "DualSkidTop", modules := [buggySkid, dualSkidTop] }
+  IO.FS.writeFile (outDir / "Mutant_DualSkidTop_hier_bmc.smt2")
+    (LambdaHDL.Backend.SMT2.emitDesignBMC buggyDualDesign 4)
   IO.FS.writeFile (outDir / "Mutant_SkidBuffer32_bug_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitBMCWithModel buggySkid 4)
   let buggyAxi4 : HModule :=
@@ -350,6 +456,6 @@ def main : IO Unit := do
   IO.FS.writeFile (outDir / "SkidBuffer32_bug_cex_sample.vcd")
     (LambdaHDL.Sim.SMTVCD.z3ModelToVCD buggySkid 2 sampleZ3)
 
-  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + gpu_soc_csr.h + 15 SMT2 proofs (12 pos + 3 mutant)"
+  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + gpu_soc_csr.h + 27 SMT2 proofs (21 pos + 6 mutant)"
   IO.println (LambdaHDL.Estimate.reportPPA mux4Mod 4)
   IO.println (LambdaHDL.Schedule.reportSchedule mux4Mod)

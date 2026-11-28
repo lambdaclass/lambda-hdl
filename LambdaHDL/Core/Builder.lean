@@ -55,6 +55,24 @@ def setAll {n : Nat} {el : HType} (r : VecRegRef n el) (v : HExpr (.vec n el)) :
   .setReg r.name (.vec n el) v
 end VecRegRef
 
+/-- Typed handle to a named signal (input or wire), preventing raw string typos across helper functions. -/
+structure Sig (ty : HType) where
+  name : String
+
+namespace Sig
+def expr {ty : HType} (s : Sig ty) : HExpr ty := .ref ty s.name
+instance {ty : HType} : Coe (Sig ty) (HExpr ty) := ⟨Sig.expr⟩
+end Sig
+
+/-- Typed handle to an explicit memory (`syncBRAM` or `combLUT`). -/
+structure MemRef (addrWidth dataWidth : Nat) where
+  name : String
+
+namespace MemRef
+def rdata {aw dw : Nat} (m : MemRef aw dw) : HExpr (.bv dw) :=
+  .ref (.bv dw) (m.name ++ "_rdata")
+end MemRef
+
 /-- Handle to an instantiated submodule (`u_inst`), exposing typed output references. -/
 structure SubModHandle where
   instName : String
@@ -62,6 +80,33 @@ structure SubModHandle where
 
 def SubModHandle.out (h : SubModHandle) (portName : String) (ty : HType) : HExpr ty :=
   .ref ty s!"{h.instName}_{portName}"
+
+/-- Compile-time-verified submodule output lookup: Lean statically proves at compile time via
+    `decide` that `portName` exists on `child` with exact `HType` `ty`! -/
+def SubModHandle.outChecked (h : SubModHandle) (child : HModule) (portName : String) (ty : HType)
+    (_hMem : (child.outputs.any fun o => o.name == portName && o.ty == ty) = true := by decide) :
+    HExpr ty :=
+  .ref ty s!"{h.instName}_{portName}"
+
+/-- Compile-time-verified submodule input binding: Lean statically proves at compile time via
+    `decide` that `portName` is a declared input port on `child` with exact `HType` `ty`! -/
+def SubInputWire.bind (child : HModule) (portName : String) {ty : HType} (expr : HExpr ty)
+    (_hMem : (child.inputs.any fun p => p.name == portName && p.ty == ty) = true := by decide) :
+    SubInputWire :=
+  { portName, ty, expr }
+
+/-- Compile-time-indexed handle to an instantiated child `HModule`, allowing zero-string-typo
+    `.out` lookups checked directly against `child.outputs` by Lean's kernel (`decide`)! -/
+structure TypedSubMod (child : HModule) where
+  instName : String
+
+def TypedSubMod.out {child : HModule} (h : TypedSubMod child) (portName : String) (ty : HType)
+    (_hMem : (child.outputs.any fun o => o.name == portName && o.ty == ty) = true := by decide) :
+    HExpr ty :=
+  .ref ty s!"{h.instName}_{portName}"
+
+def TypedSubMod.toHandle {child : HModule} (h : TypedSubMod child) : SubModHandle :=
+  { instName := h.instName, outPorts := child.outputs.map fun o => { name := o.name, ty := o.ty } }
 
 /-- Typed `ReadyValid` input stream handle (valid & data are inputs; ready is driven as an output). -/
 structure RVIn (ty : HType) where
@@ -85,6 +130,7 @@ structure BuildState where
   submods : Array SubModInst  := #[]
   rules   : Array HRule       := #[]
   asserts : Array HAssert     := #[]
+  assumes : Array HAssume     := #[]
 
 abbrev ModuleM := StateM BuildState
 
@@ -177,9 +223,32 @@ def submod (instName : String) (child : HModule) (inWires : List SubInputWire) :
 def output {ty : HType} (name : String) (expr : HExpr ty) : ModuleM Unit :=
   modify fun s => { s with outputs := s.outputs.push { name, ty, expr } }
 
+/-- Declare a typed module input port and return a named `Sig ty` handle (coerces to `HExpr ty`). -/
+def inputSig (name : String) (ty : HType) : ModuleM (Sig ty) := do
+  modify fun s => { s with inputs := s.inputs.push { name, ty } }
+  return { name }
+
+/-- Declare a named combinational wire and return a named `Sig ty` handle (coerces to `HExpr ty`). -/
+def wireSig {ty : HType} (name : String) (expr : HExpr ty) : ModuleM (Sig ty) := do
+  modify fun s => { s with wires := s.wires.push { name, ty, expr } }
+  return { name }
+
+/-- Instantiate a child `HModule` hierarchically and return a compile-time-checked `TypedSubMod child`. -/
+def submodTyped (instName : String) (child : HModule) (inWires : List SubInputWire) :
+    ModuleM (TypedSubMod child) := do
+  let outPorts := child.outputs.map fun o => { name := o.name, ty := o.ty : PortDecl }
+  modify fun s => { s with submods := s.submods.push {
+    instName, moduleName := child.name, inWires, outPorts } }
+  return { instName }
+
 /-- Declare a formal synchronous hardware assertion (`assert(cond)` when `!reset`). -/
 def assertProp (name : String) (cond : HExpr .bit) (msg : String) : ModuleM Unit :=
   modify fun s => { s with asserts := s.asserts.push { name, cond, msg } }
+
+/-- Declare a formal synchronous environmental assumption (`assume(cond)` when `!reset`)
+    for assume-guarantee SMT2 BMC, unbounded $k$-induction, and compositional verification. -/
+def assumeProp (name : String) (cond : HExpr .bit) (msg : String) : ModuleM Unit :=
+  modify fun s => { s with assumes := s.assumes.push { name, cond, msg } }
 
 /-- Declare a `ReadyValid` input stream (`<pfx>_valid`, `<pfx>_data` inputs).
     Call `rvIn.driveReady readyExpr` to emit `<pfx>_ready` output! -/
@@ -219,6 +288,7 @@ def buildModule (name : String) (prog : ModuleM Unit) : HModule :=
     mems    := st.mems.toList
     submods := st.submods.toList
     rules   := st.rules.toList
-    asserts := st.asserts.toList }
+    asserts := st.asserts.toList
+    assumes := st.assumes.toList }
 
 end LambdaHDL.Builder
