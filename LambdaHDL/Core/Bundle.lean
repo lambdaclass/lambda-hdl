@@ -102,6 +102,19 @@ def forwardBundleOutputs (srcPfx dstPfx : String) (b : BundleSpec) : ModuleM Uni
     if f.dir == .fwd then
       output (dstPfx ++ "_" ++ f.suffix) (.ref f.ty (srcPfx ++ "_" ++ f.suffix))
 
+/-- Instantiate a child `HModule` and automatically wire an entire bidirectional `BundleSpec`
+    (both `fwd` signals from `srcPfx` and `rev` signals from `revSrcPfx`!) in ONE call! -/
+def submodAutoConnectBundle (instName : String) (child : HModule)
+    (srcPfx dstPfx : String) (b : BundleSpec)
+    (extraWires : List SubInputWire := []) : ModuleM SubModHandle :=
+  submod instName child (bulkConnectFwd srcPfx dstPfx b ++ extraWires)
+
+/-- Wire all incoming (`dir == .fwd`) fields of a bundle directly to top-level `ModuleM` inputs! -/
+def declareBundleMasterInputs (pfx : String) (b : BundleSpec) : ModuleM Unit := do
+  for f in b.fields do
+    if f.dir == .fwd then
+      let _ ← input (pfx ++ "_" ++ f.suffix) f.ty
+
 /-! ## Standard Industrial Interface Bundles -/
 
 /-- `ReadyValid` decoupled stream bundle. -/

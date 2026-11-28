@@ -577,4 +577,144 @@ theorem autoPipeElastic_retiming_sound
   · intro nm rty hmem
     exact hInv nm rty dstStage (hDeps nm rty hmem) ht
 
+/-! ## Whole-Module Compiler Pass Preservation (`stepModule_opt_eq`, `runModule_opt_eq`)
+
+Lifts expression-level (`eval_opt`) and rule-level (`stepRule_opt`) soundness to **FULL
+WHOLE-MODULE CYCLE-ACCURATE SEMANTICS PRESERVATION** across wires, registers, vectors,
+BRAM/LUT memories (with `rEn`, `extraReads`, `wStrb`), and hierarchical submodules! -/
+
+private def optMemDecl (mem : MemDecl) : MemDecl :=
+  { mem with
+    rAddr      := mem.rAddr.opt
+    rEn        := mem.rEn.opt
+    wEn        := mem.wEn.opt
+    wAddr      := mem.wAddr.opt
+    wData      := mem.wData.opt
+    extraReads := mem.extraReads.map fun rp => { rp with rAddr := rp.rAddr.opt, rEn := rp.rEn.opt }
+    wStrb      := mem.wStrb.map HExpr.opt }
+
+private theorem find_map_name_eq (mems : List MemDecl) (memName : String) :
+    (mems.map optMemDecl).find? (fun mem => mem.name == memName) =
+      (mems.find? (fun mem => mem.name == memName)).map optMemDecl := by
+  induction mems with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, List.find?_cons]
+    have hnm : (optMemDecl x).name = x.name := rfl
+    rw [hnm]
+    cases x.name == memName <;> simp [ih]
+
+/-- **Whole-Module Optimizer Preservation (`stepModule_opt_eq`)**:
+    For **EVERY** `HModule m` (with arbitrary wires, registers, vectors, memories, and
+    submodules), `HModule.opt m` executes **100% identically** to `m` under `stepModule`! -/
+theorem stepModule_opt_eq (fuel : Nat) (lookupMod : String → Option HModule)
+    (m : HModule) (st : ModState) (inEnv : HEnv) :
+    LambdaHDL.stepModule fuel lookupMod m.opt st inEnv =
+      LambdaHDL.stepModule fuel lookupMod m st inEnv := by
+  unfold LambdaHDL.stepModule HModule.opt
+  have hmemEq : ∀ (rEnv : HEnv) (memName : String),
+      (match (m.mems.map optMemDecl).find? (fun (mem : MemDecl) => mem.name == memName) with
+        | some mem =>
+          let cur := st.mems memName
+          let depth := 2 ^ mem.addrWidth
+          let rAddr := (mem.rAddr.eval rEnv).toNat % depth
+          let rEn := mem.rEn.eval rEnv
+          let wEn := mem.wEn.eval rEnv
+          let wAddr := (mem.wAddr.eval rEnv).toNat % depth
+          let wData := (mem.wData.eval rEnv).toNat
+          let nextData :=
+            if wEn then
+              match mem.wStrb with
+              | none => fun a => if a == wAddr then wData else cur.data a
+              | some strbExpr =>
+                let merged := applyByteMask (cur.data wAddr) wData (strbExpr.eval rEnv).toNat (max (mem.dataWidth / 8) 1)
+                fun a => if a == wAddr then merged else cur.data a
+            else cur.data
+          let nextLatch := if rEn then cur.data rAddr else cur.syncLatch
+          let nextExtra := mem.extraReads.map fun (rp : MemReadPort mem.addrWidth) =>
+            let ra := (rp.rAddr.eval rEnv).toNat % depth
+            let re := rp.rEn.eval rEnv
+            (rp.suffix, if re then cur.data ra else getExtraLatch cur rp.suffix)
+          ({ data := nextData, syncLatch := nextLatch, extraLatches := nextExtra } : MemRuntime)
+        | none => st.mems memName) =
+      (match m.mems.find? (fun (mem : MemDecl) => mem.name == memName) with
+        | some mem =>
+          let cur := st.mems memName
+          let depth := 2 ^ mem.addrWidth
+          let rAddr := (mem.rAddr.eval rEnv).toNat % depth
+          let rEn := mem.rEn.eval rEnv
+          let wEn := mem.wEn.eval rEnv
+          let wAddr := (mem.wAddr.eval rEnv).toNat % depth
+          let wData := (mem.wData.eval rEnv).toNat
+          let nextData :=
+            if wEn then
+              match mem.wStrb with
+              | none => fun a => if a == wAddr then wData else cur.data a
+              | some strbExpr =>
+                let merged := applyByteMask (cur.data wAddr) wData (strbExpr.eval rEnv).toNat (max (mem.dataWidth / 8) 1)
+                fun a => if a == wAddr then merged else cur.data a
+            else cur.data
+          let nextLatch := if rEn then cur.data rAddr else cur.syncLatch
+          let nextExtra := mem.extraReads.map fun (rp : MemReadPort mem.addrWidth) =>
+            let ra := (rp.rAddr.eval rEnv).toNat % depth
+            let re := rp.rEn.eval rEnv
+            (rp.suffix, if re then cur.data ra else getExtraLatch cur rp.suffix)
+          ({ data := nextData, syncLatch := nextLatch, extraLatches := nextExtra } : MemRuntime)
+        | none => st.mems memName) := by
+    intro rEnv memName; rw [find_map_name_eq]
+    cases m.mems.find? (fun mem => mem.name == memName) with
+    | none => rfl
+    | some mem =>
+      dsimp only [Option.map, optMemDecl]
+      simp only [eval_opt, List.map_map]
+      cases mem.wStrb <;> simp only [Function.comp_def, eval_opt]
+  have hmemsMap : (m.mems.map fun mem =>
+      { mem with
+        rAddr := mem.rAddr.opt, rEn := mem.rEn.opt, wEn := mem.wEn.opt,
+        wAddr := mem.wAddr.opt, wData := mem.wData.opt,
+        extraReads := mem.extraReads.map fun rp => { rp with rAddr := rp.rAddr.opt, rEn := rp.rEn.opt },
+        wStrb := mem.wStrb.map HExpr.opt }) = m.mems.map optMemDecl := rfl
+  cases fuel with
+  | zero =>
+    dsimp only
+    simp only [List.foldl_map, eval_opt, stepRule_opt]
+    congr 1; congr 1; funext memName; rw [hmemsMap]; exact hmemEq _ memName
+  | succ f' =>
+    dsimp only
+    simp only [List.foldl_map, eval_opt, stepRule_opt]
+    congr 1; congr 1; funext memName; rw [hmemsMap]; exact hmemEq _ memName
+
+/-- **Multi-Cycle Whole-Module Optimizer Preservation (`runModule_opt_eq`)**:
+    Running `m.opt` over ANY input trace produces the **EXACT SAME output trace** as `m`! -/
+theorem runModule_opt_eq (m : HModule) (inputs : List HEnv)
+    (lookupMod : String → Option HModule := fun _ => none) (fuel : Nat := 8) :
+    LambdaHDL.runModule m.opt inputs lookupMod fuel =
+      LambdaHDL.runModule m inputs lookupMod fuel := by
+  unfold LambdaHDL.runModule
+  have hInit : LambdaHDL.initModState fuel lookupMod m.opt = LambdaHDL.initModState fuel lookupMod m := by
+    unfold LambdaHDL.initModState HModule.opt
+    have hmemsMap : (m.mems.map fun mem =>
+        { mem with
+          rAddr := mem.rAddr.opt, rEn := mem.rEn.opt, wEn := mem.wEn.opt,
+          wAddr := mem.wAddr.opt, wData := mem.wData.opt,
+          extraReads := mem.extraReads.map fun rp => { rp with rAddr := rp.rAddr.opt, rEn := rp.rEn.opt },
+          wStrb := mem.wStrb.map HExpr.opt }) = m.mems.map optMemDecl := rfl
+    cases fuel with
+    | zero =>
+      dsimp only; rw [hmemsMap]
+      congr 1; funext memName; rw [find_map_name_eq]
+      cases m.mems.find? (fun mem => mem.name == memName) with
+      | none => rfl
+      | some mem => simp [optMemDecl, List.map_map, Function.comp_def]
+    | succ f' =>
+      dsimp only; rw [hmemsMap]
+      congr 1
+      · funext memName; rw [find_map_name_eq]
+        cases m.mems.find? (fun mem => mem.name == memName) with
+        | none => rfl
+        | some mem => simp [optMemDecl, List.map_map, Function.comp_def]
+      · simp [List.map_map, Function.comp_def]
+  rw [hInit]
+  simp only [stepModule_opt_eq]
+
 end LambdaHDL.Proofs

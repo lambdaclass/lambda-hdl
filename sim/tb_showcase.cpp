@@ -15,6 +15,7 @@
 #include "VCombMACChain_ElasticPipe2.h"
 #include "VUARTTx.h"
 #include "VSPIMaster.h"
+#include "VDirectMappedCache16.h"
 
 #include "../gen/golden_vectors.h"
 
@@ -309,6 +310,33 @@ static int test_spi() {
   return 0;
 }
 
+static int test_cache() {
+  VDirectMappedCache16 dut;
+  dut.reset = 1; dut.cpu_req_valid = 0; dut.cpu_req_we = 0; dut.cpu_req_addr = 0;
+  dut.cpu_req_wdata = 0; dut.mem_resp_valid = 0; dut.mem_resp_data = 0;
+  tick(&dut);
+  dut.reset = 0;
+  int n = sizeof(kCacheVectors) / sizeof(kCacheVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kCacheVectors[i];
+    dut.cpu_req_valid = v.req_v; dut.cpu_req_we = v.req_we;
+    dut.cpu_req_addr = v.req_addr; dut.cpu_req_wdata = v.req_wdata;
+    dut.mem_resp_valid = v.mem_v; dut.mem_resp_data = v.mem_d;
+    dut.eval();
+    if (dut.cpu_req_ready != v.exp_rdy || dut.cpu_resp_valid != v.exp_resp_v ||
+        dut.cpu_resp_data != v.exp_resp_d || dut.cpu_resp_hit != v.exp_hit ||
+        dut.mem_req_valid != v.exp_mem_req ||
+        (v.exp_mem_req && (dut.mem_req_we != v.exp_mem_we ||
+         dut.mem_req_addr != v.exp_mem_addr || dut.mem_req_wdata != v.exp_mem_wdata))) {
+      std::printf("[FAIL] DirectMappedCache16 cyc %d\n", i);
+      return 1;
+    }
+    tick(&dut);
+  }
+  std::printf("[PASS] Cache16        : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv);
   int rc = 0;
@@ -324,8 +352,9 @@ int main(int argc, char** argv) {
   rc |= test_elastic_pipe();
   rc |= test_uart();
   rc |= test_spi();
+  rc |= test_cache();
   if (rc == 0) {
-    std::printf("=== ALL 12 LAMBDA-HDL DESIGNS PASSED BIT-FOR-BIT VERIFICATION ===\n");
+    std::printf("=== ALL 13 LAMBDA-HDL DESIGNS PASSED BIT-FOR-BIT VERIFICATION ===\n");
   }
   return rc;
 }

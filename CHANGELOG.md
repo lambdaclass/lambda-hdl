@@ -2,6 +2,38 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.15.0] — 2026-11-28 (Fail-Closed Formal Verification, SMT2 BRAM Arrays + `HCover` + Z3 Spacer IC3/PDR, Stuttering Refinement Library, Whole-Module Soundness Proofs, >64-Bit `CppSim`/`arcilator`, Typed `FSM` + `BlackBox` + Verified `DirectMappedCache16`, & Lattice ECP5 Post-Route P&R)
+
+### Added
+- **Fail-Closed Formal SMT-LIB2 Verification Depth** ([SMT2.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/SMT2.lean), [Makefile](file:///home/unbalancedparen/projects/lambda-hdl/Makefile)):
+  - Native `QF_ABV` `Array` lowering of `MemDecl` (`syncBRAM`, `combLUT`, `rEn`, `extraReads`, `wStrb`, `initData` ROMs), with **writable `initData` RAMs left unconstrained at symbolic $k$-induction start** (only read-only ROMs pinned).
+  - **Prefix-scoped BMC assumptions** (`emitBMC`, `emitCoverBMC`, `emitDesignBMC`) preventing later unsatisfiable assumptions from erasing earlier counterexamples, plus fail-closed empty-obligation checks and strict Z3 exit-code (`rc=0`) verification.
+  - **Non-circular Compositional Assume-Guarantee Verification** (`emitCompositionalBMC`, `emitCompositionalKInduction`) gating each child guarantee on its assumption history, plus hierarchical `emitDesignBMC`/`emitDesignKInductionStep` enforcing child `HAssume`s as parent proof obligations.
+  - First-class **`HCover`** (`coverProp`, `emitCoverBMC` → Z3 `sat`), **Z3 Spacer IC3/PDR** (`emitCHC` → `(set-logic HORN)` automatic unbounded invariant synthesis, incl. stateless modules), and **Lean ↔ SMT2 Differential Trace Equivalence Oracles** (`emitTraceEquivCheck` → `unsat`) with exact Lean bitvector shift-saturation, out-of-range slice zero-extension, and vector-index `bvurem` modulo semantics.
+- **Reusable Stuttering Trace-Refinement Framework & Verified `DirectMappedCache16`** ([Refinement.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Refinement.lean), [Cache.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/Cache.lean), [CacheRefinement.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Examples/CacheRefinement.lean), [FSM.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/FSM.lean)):
+  - Added `Refinement.run_refines` (zero-axiom stuttering trace refinement) and `cacheMemories` / `cacheMemories_eq` ($O(T)$ memoized memory evaluator proved equal to `stepModule`).
+  - Added typed `FSM` DSL (`fsmDecl`, `is`, `goto`, `onState`, `muxCase`, `switchExpr` + soundness lemmas) and 1-line `Bundle` auto-connect (`submodAutoConnectBundle`, `declareBundleMasterInputs`).
+  - Built 16-line 32-bit write-through `DirectMappedCache16` with **resettable 16-bit `valid_bits_r` FF array** (cold/warm reset proved in Yosys with unconstrained uninitialized BRAM in 0.13s!), backing-memory write-through refinement (`DirectMappedCache16_refine_base`, `DirectMappedCache16_refine_kind` → `unsat`), eviction/reload regression, 2× `HCover` reachability witnesses (`sat`), and non-vacuity store-bypass mutant (`sat`).
+- **Whole-Module Compiler Soundness Proofs & Pure-Kernel Axiom Gate** ([Soundness.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Proofs/Soundness.lean), [AutoSchedule.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/AutoSchedule.lean), [DCE.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/DCE.lean), [StdLib.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/StdLib.lean), [Audit.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Proofs/Audit.lean)):
+  - Proved `stepModule_opt_eq`, `runModule_opt_eq`, `stepModule_autoSchedule_perm_eq`, `evalWires_idempotent`, and `stepModule_dce_eq`.
+  - Replaced all 3 `_native.bv_decide` proofs in `StdLib.lean` with pure Lean kernel `decide` and added a strict `make audit` allowlist gate (**67 theorems verified with PURE Lean kernel axioms ONLY** — zero `sorryAx`, zero `bv_decide`, zero `ofReduceBool`!).
+- **Arbitrary-Width (`> 64-bit`) `CppSim` & `arcilator` + True Multi-Clock Semantics + `BlackBox` + Real ECP5 P&R** ([CppSim.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/CppSim.lean), [FIRRTL.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/FIRRTL.lean), [Verilog.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/Verilog.lean), [gen_arc_header.py](file:///home/unbalancedparen/projects/lambda-hdl/scripts/gen_arc_header.py)):
+  - Added header-only `WideBV<W>` (incl. `sext`, wide-shift saturation, `mod_u64`, >64-bit BRAMs), per-domain `stepModuleDomain` & `tick_<dom>()`, 128-bit compiled `arcilator` accessors, and parameterized `BlackBoxInst` (`extmodule` / `#(.PARAM(VAL))`, demonstrated by `PLLClockWrap`).
+  - Added `make pnr` (`yosys synth_ecp5` → `nextpnr-ecp5 --85k`) reporting real post-route Fmax (`DirectMappedCache16` **170.42 MHz**, `UARTTx` **167.67 MHz**, `SPIMaster` **163.27 MHz**, `SkidBuffer32` **362.19 MHz**).
+
+### Fixed (Adversarial Audit Hardening)
+- **Read-First BRAM Equivalence Across All 5 Backends**: Updated `FIRRTL.lean` `.syncBRAM` emission to `read-latency => 0` + explicit `rdata_r` register so CIRCT `firtool` matches Lean, SMT2, CppSim, and Direct SV read-first semantics even on simultaneous same-address read+write collisions (proved by `SyncBRAM256` Yosys SAT miter LEC!).
+- **`AsyncFIFO4DualClk` Consecutive-Pop Prefetch** ([AsyncFIFO.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AsyncFIFO.lean)): Fixed duplicate-read bug on back-to-back pops via next-slot prefetch on `rdFire` (verified popping exact `[0xAA000001, 0xAA000002, 0xAA000003]`), and restricted SDC/XDC false paths to stage-1 CDC flops only.
+- **`SplitToAXI4Bridge`, `AXIS`, & `Peripherals`**: Prevented read-burst interleaving tag corruption (`r_burst_active_r`/`r_inflight_r`), added `axi4_awid_stable`, `axi4_wdata_stable` (12 live ARM AXI4 monitors!), `axis_tkeep_stable`, `widthup_tkeep_stable`, and clamped UART/SPI divider upper bounds.
+- **Compiler & Elaborator Hardening**: Fixed `DAG.cseModule` topological wire order + fresh IDs; added `covers`/`blackboxes`/`extraReads`/`wStrb` to `DCE.moduleLiveRoots`; tightened `Check.lean` to reject forward wire references, `combLUT` cycles, non-byte-multiple `wStrb`, recursive submodules, and cross-domain guards/memories/submods; fixed `DSig.cdcCross2FF`, `Verilog.lean` wide `emitModIdx` temp wire, and active-low reset handling.
+
+### Verified
+- **67 Zero-`sorry` Lean 4 Theorems** verified with **PURE Lean kernel axioms ONLY** (`make audit` strict allowlist gate).
+- **59 Fail-Closed Z3 SMT2 Runs (`rc=0`)**: **39/39 `unsat`** (BMC, $k$-Ind, Cache refinement, Hierarchical, Compositional, CEC, 4× Lean↔SMT2 Diff Oracles) + **2/2 `HCover` `sat`** + **4/4 Z3 Spacer IC3 `sat`** + **14/14 Mutants & Adversarial Soundness Probes caught**!
+- **21/21 Yosys Backend LEC PASS** (incl. `SyncBRAM256` read-under-write collision SAT miter) + **2/2 Cold-Reset Uninitialized-BRAM Proofs PASS** + **1/1 LEC Mutant REJECTED**.
+- **16/16 CppSim** (incl. 128-bit `WideBV`, `sext(65→70)`, 128-bit BRAM, 3:2 async dual-clock FIFO), **13/13 Verilator** (both flows), and **8/8 Compiled CIRCT `arcilator`** (**336.25 MHz sim** `PipelinedMAC4`, 22/22 `Cache16`, 128-bit `SplitToAXI4Bridge`).
+- **100% Compatible with `lambda-gpu`** (`make proofs gen verilator cec bmc lec` + 32-run variable-latency 4×4 GEMM `PipedTileCore` refinement!).
+
 ## [0.14.0] — 2026-11-28 (4-Beat Burst Writes, AXI-Stream, 2×2 AXI4 Crossbar, UART/SPI Peripherals, Compiled `arcilator` C++ Driver & Full README Sync)
 
 ### Added

@@ -37,7 +37,9 @@ def moduleSymbolTable (m : HModule) : List (String × HType) :=
       (mem.extraReads.map fun rp => (s!"{mem.name}_{rp.suffix}_rdata", .bv mem.dataWidth))
   let subSyms  := m.submods.flatMap fun sub =>
     sub.outPorts.map fun op => (sub.instName ++ "_" ++ op.name, op.ty)
-  inSyms ++ regSyms ++ wireSyms ++ memSyms ++ subSyms
+  let bbSyms   := m.blackboxes.flatMap fun bb =>
+    bb.outPorts.map fun op => (bb.instName ++ "_" ++ op.name, op.ty)
+  inSyms ++ regSyms ++ wireSyms ++ memSyms ++ subSyms ++ bbSyms
 
 /-- Collect the declared clock domain of every signal in a multi-clock module. -/
 def moduleDomainTable (m : HModule) : List (String × String) :=
@@ -79,11 +81,11 @@ def checkCDC (m : HModule) : Except String Unit := do
   for r in m.rules do
     if !validDoms.contains r.domain then
       throw s!"[{m.name}] Rule '{r.name}' references undeclared clock domain '{r.domain}'"
-    if !r.cdcAllowed then
-      for (rnm, _) in r.guard.freeRefs do
-        let rd := domOf rnm
-        if rd != r.domain then
-          throw s!"[CDC VIOLATION] {m.name}.rule.{r.name}.guard (domain '{r.domain}') reads '{rnm}' from domain '{rd}'"
+    -- Even explicit CDC synchronizer rules MUST keep their guard in the destination domain!
+    for (rnm, _) in r.guard.freeRefs do
+      let rd := domOf rnm
+      if rd != r.domain then
+        throw s!"[CDC VIOLATION] {m.name}.rule.{r.name}.guard (domain '{r.domain}') reads '{rnm}' from domain '{rd}'"
     for u in r.updates do
       let tgt := u.targetName
       match m.regs.find? (·.name == tgt) with
@@ -98,6 +100,22 @@ def checkCDC (m : HModule) : Except String Unit := do
           let rd := domOf rnm
           if rd != r.domain then
             throw s!"[CDC VIOLATION] {m.name}.rule.{r.name} (domain '{r.domain}') reads '{rnm}' from domain '{rd}' without cdcSyncRule!"
+  for mem in m.mems do
+    if !validDoms.contains mem.domain then
+      throw s!"[{m.name}] Memory '{mem.name}' references undeclared clock domain '{mem.domain}'"
+    let extraRefs := mem.extraReads.flatMap fun rp => rp.rAddr.freeRefs ++ rp.rEn.freeRefs
+    let strbRefs  := match mem.wStrb with | some s => s.freeRefs | none => []
+    for (rnm, _) in (mem.rAddr.freeRefs ++ mem.rEn.freeRefs ++ mem.wEn.freeRefs ++
+                     mem.wAddr.freeRefs ++ mem.wData.freeRefs ++ extraRefs ++ strbRefs) do
+      let rd := domOf rnm
+      if rd != mem.domain then
+        throw s!"[CDC VIOLATION] {m.name}.mem.{mem.name} (domain '{mem.domain}') reads '{rnm}' from domain '{rd}'"
+  for sub in m.submods do
+    for iw in sub.inWires do
+      for (rnm, _) in iw.expr.freeRefs do
+        let rd := domOf rnm
+        if rd != m.domain.name then
+          throw s!"[CDC VIOLATION] {m.name}.sub.{sub.instName}.{iw.portName} (domain '{m.domain.name}') reads '{rnm}' from domain '{rd}'"
 
 private def checkRefsInScope (ctx : String) (scope : List (String × HType))
     (refs : List (String × HType)) : Except String Unit := do
@@ -109,31 +127,51 @@ private def checkRefsInScope (ctx : String) (scope : List (String × HType))
       if declTy != ty then
         throw s!"[{ctx}] Type mismatch on '{name}': expected {repr declTy}, got {repr ty}"
 
-/-- Check that combinational wire dependencies form a DAG (no combinational loops). -/
-private def checkWireAcyclic (modName : String) (wires : List WireDecl) : Except String Unit := do
-  let wireNames := wires.map (·.name)
-  let depsOf (w : WireDecl) : List String :=
-    (w.expr.freeRefs.map (·.1)).filter (fun n => wireNames.contains n)
-  -- Kahn-style peeling: repeatedly remove wires whose wire-deps are already resolved.
-  let rec peel (fuel : Nat) (resolved : List String) (remaining : List WireDecl) : Except String Unit :=
+/-- Check that combinational wire & `combLUT` dependencies form an acyclic DAG AND that
+    local wires are declared in topological order (no forward wire references!). -/
+private def checkWireAcyclic (m : HModule) : Except String Unit := do
+  let wireNames := m.wires.map (·.name)
+  -- 1. Reject forward or self wire references so Lean single/two-pass sweep, SMT2, CppSim, and RTL agree 100%!
+  let mut declared : List String := []
+  for w in m.wires do
+    for (rnm, _) in w.expr.freeRefs do
+      if wireNames.contains rnm && !declared.contains rnm then
+        throw s!"[{m.name}] Wire '{w.name}' has forward or cyclic reference to '{rnm}' (must declare '{rnm}' first)"
+    declared := w.name :: declared
+  -- 2. Check combinational acyclicity across wires + `combLUT` read ports
+  let combMemDeps : List (String × List String) :=
+    m.mems.flatMap fun mem =>
+      match mem.kind with
+      | .combLUT =>
+        let r0 := (mem.name ++ "_rdata", (mem.rAddr.freeRefs.map (·.1)).filter wireNames.contains)
+        let rExtra := mem.extraReads.map fun rp =>
+          (s!"{mem.name}_{rp.suffix}_rdata", (rp.rAddr.freeRefs.map (·.1)).filter wireNames.contains)
+        r0 :: rExtra
+      | .syncBRAM => []
+  let combMemNames := combMemDeps.map (·.1)
+  let allNodes : List (String × List String) :=
+    (m.wires.map fun w =>
+      (w.name, (w.expr.freeRefs.map (·.1)).filter fun n => wireNames.contains n || combMemNames.contains n))
+    ++ combMemDeps
+  let rec peel (fuel : Nat) (resolved : List String) (remaining : List (String × List String)) : Except String Unit :=
     match fuel with
     | 0 =>
       if remaining.isEmpty then .ok ()
       else
-        let cyc := String.intercalate ", " (remaining.map (·.name))
-        .error s!"[{modName}] Combinational wire cycle detected involving: {cyc}"
+        let cyc := String.intercalate ", " (remaining.map (·.1))
+        .error s!"[{m.name}] Combinational cycle detected involving: {cyc}"
     | fuel' + 1 =>
       if remaining.isEmpty then .ok ()
       else
-        let ready := remaining.filter fun w => (depsOf w).all fun d => resolved.contains d
+        let ready := remaining.filter fun (_, deps) => deps.all fun d => resolved.contains d
         if ready.isEmpty then
-          let cyc := String.intercalate ", " (remaining.map (·.name))
-          .error s!"[{modName}] Combinational wire cycle detected involving: {cyc}"
+          let cyc := String.intercalate ", " (remaining.map (·.1))
+          .error s!"[{m.name}] Combinational cycle detected involving: {cyc}"
         else
-          let resolved' := resolved ++ ready.map (·.name)
-          let remaining' := remaining.filter fun w => !resolved'.contains w.name
+          let resolved' := resolved ++ ready.map (·.1)
+          let remaining' := remaining.filter fun (nm, _) => !resolved'.contains nm
           peel fuel' resolved' remaining'
-  peel (wires.length + 1) [] wires
+  peel (allNodes.length + 1) [] allNodes
 
 /-- Statically check a single `HModule` for well-formedness. -/
 def checkModule (m : HModule) : Except String Unit := do
@@ -152,18 +190,23 @@ def checkModule (m : HModule) : Except String Unit := do
   -- Check wires & combinational acyclicity
   for w in m.wires do
     checkRefsInScope s!"{m.name}.wire.{w.name}" scope w.expr.freeRefs
-  checkWireAcyclic m.name m.wires
-  -- Check memories (including extra read ports & optional byte write strobe)
+  checkWireAcyclic m
+  -- Check memories (including extra read ports & byte-multiple write strobe invariant)
   for mem in m.mems do
+    if mem.wStrb.isSome && (mem.dataWidth < 8 || mem.dataWidth % 8 != 0) then
+      throw s!"[{m.name}.mem.{mem.name}] Byte-masked write strobe requires dataWidth >= 8 and divisible by 8 (got {mem.dataWidth})"
     let extraRefs := mem.extraReads.flatMap fun rp => rp.rAddr.freeRefs ++ rp.rEn.freeRefs
     let strbRefs  := match mem.wStrb with | some s => s.freeRefs | none => []
     checkRefsInScope s!"{m.name}.mem.{mem.name}" scope
       (mem.rAddr.freeRefs ++ mem.rEn.freeRefs ++ mem.wEn.freeRefs ++
        mem.wAddr.freeRefs ++ mem.wData.freeRefs ++ extraRefs ++ strbRefs)
-  -- Check submodule input expressions
+  -- Check submodule & blackbox input expressions
   for sub in m.submods do
     for iw in sub.inWires do
       checkRefsInScope s!"{m.name}.sub.{sub.instName}.{iw.portName}" scope iw.expr.freeRefs
+  for bb in m.blackboxes do
+    for iw in bb.inWires do
+      checkRefsInScope s!"{m.name}.blackbox.{bb.instName}.{iw.portName}" scope iw.expr.freeRefs
   -- Check rules & register targets
   let regTable := m.regs.map fun r => (r.name, r.ty)
   for r in m.rules do
@@ -183,11 +226,13 @@ def checkModule (m : HModule) : Except String Unit := do
         | some (_, rTy) =>
           if rTy != .vec n el then
             throw s!"[{m.name}.rule.{r.name}] Vector register '{rName}' type mismatch: declared {repr rTy}, expected {repr (HType.vec n el)}"
-  -- Check assertions, assumptions & outputs
+  -- Check assertions, assumptions, cover points & outputs
   for a in m.asserts do
     checkRefsInScope s!"{m.name}.assert.{a.name}" scope a.cond.freeRefs
   for a in m.assumes do
     checkRefsInScope s!"{m.name}.assume.{a.name}" scope a.cond.freeRefs
+  for c in m.covers do
+    checkRefsInScope s!"{m.name}.cover.{c.name}" scope c.cond.freeRefs
   for o in m.outputs do
     checkRefsInScope s!"{m.name}.out.{o.name}" scope o.expr.freeRefs
   -- Static multi-clock CDC check (no-op for single-clock modules)
@@ -222,5 +267,22 @@ def checkDesign (d : HDesign) : Except String Unit := do
           | some co =>
             if co.ty != op.ty then
               throw s!"[{m.name}.{sub.instName}.{op.name}] Output type mismatch: child has {repr co.ty}, declared {repr op.ty}"
+  -- Check module instantiation graph is strictly acyclic (no recursive submodules!)
+  let rec checkNoRecurse (fuel : Nat) (resolved : List String) (remaining : List HModule) : Except String Unit :=
+    match fuel with
+    | 0 =>
+      if remaining.isEmpty then .ok ()
+      else .error s!"[Design] Recursive module instantiation cycle involving: {String.intercalate ", " (remaining.map (·.name))}"
+    | fuel' + 1 =>
+      if remaining.isEmpty then .ok ()
+      else
+        let ready := remaining.filter fun m => m.submods.all fun s => resolved.contains s.moduleName
+        if ready.isEmpty then
+          .error s!"[Design] Recursive module instantiation cycle involving: {String.intercalate ", " (remaining.map (·.name))}"
+        else
+          let resolved' := resolved ++ ready.map (·.name)
+          let remaining' := remaining.filter fun m => !resolved'.contains m.name
+          checkNoRecurse fuel' resolved' remaining'
+  checkNoRecurse (d.modules.length + 1) [] d.modules
 
 end LambdaHDL.Check

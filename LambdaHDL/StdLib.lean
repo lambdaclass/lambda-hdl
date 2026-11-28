@@ -1,4 +1,3 @@
-import Std.Tactic.BVDecide
 import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
@@ -139,8 +138,7 @@ theorem rrArb4Expr_eq_spec (env : HEnv) (req : HExpr (.bv 4)) (rr : HExpr (.bv 2
     `rrArb4Spec` grants an active requester (100% work-conserving!). -/
 theorem rrArb4_grant_is_req (req : BitVec 4) (rr : BitVec 2) (h : req ≠ 0#4) :
     (req &&& (1#4 <<< (0#2 ++ rrArb4Spec req rr))) ≠ 0#4 := by
-  unfold rrArb4Spec
-  bv_decide
+  revert req rr h; decide
 
 /-- Synthesizable 4-way Round-Robin Arbiter module built with `ModuleM`. -/
 def rrArbiter4 (modName : String := "RRArbiter4") : HModule :=
@@ -174,16 +172,14 @@ def grayDecode8Spec (g : BitVec 8) : BitVec 8 :=
 /-- Machine-checked theorem: 8-bit Gray encode/decode is a total bijection over all 256 values! -/
 theorem gray8_roundtrip (b : BitVec 8) :
     grayDecode8Spec (grayEncodeSpec b) = b := by
-  unfold grayDecode8Spec grayEncodeSpec
-  bv_decide
+  revert b; decide
 
 /-- Machine-checked CDC safety theorem: incrementing a counter by 1 changes AT MOST ONE bit
     (in fact EXACTLY ONE bit) in its Gray code (`diff ≠ 0 ∧ (diff & (diff - 1)) = 0`)! -/
 theorem gray8_step_one_bit (b : BitVec 8) :
     let diff := grayEncodeSpec b ^^^ grayEncodeSpec (b + 1#8)
     diff ≠ 0#8 ∧ (diff &&& (diff - 1#8)) = 0#8 := by
-  unfold grayEncodeSpec
-  bv_decide
+  revert b; decide
 
 /-- Synthesizable 2-Flip-Flop CDC synchronizer in an explicit destination `ClockDomain`. -/
 def cdcSync2FF (modName : String := "CDCSync2FF") (w : Nat := 8)

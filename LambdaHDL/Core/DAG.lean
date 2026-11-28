@@ -798,19 +798,35 @@ theorem cseExpr_sound {t : HType} (e : HExpr t) (env : HEnv)
     rw [h.2.2.2]
     exact LambdaHDL.Proofs.eval_opt env e
 
-/-- Apply collision-free automatic DAG CSE across all wires and outputs of an `HModule`. -/
+/-- Apply collision-free automatic DAG CSE across all wires and outputs of an `HModule`,
+    preserving topological wire ordering (every hoisted `_cse_*` wire is emitted immediately
+    before the wire or output that references it) and starting IDs past any existing `_cse_` names! -/
 def cseModule (m : HModule) : HModule :=
+  let usedNames : List String :=
+    m.inputs.map (·.name) ++ m.regs.map (·.name) ++ m.wires.map (·.name) ++ m.outputs.map (·.name)
+  let initNextId : Nat :=
+    usedNames.foldl (fun acc nm =>
+      if nm.startsWith "_cse_" then
+        match (nm.drop 5).toNat? with
+        | some k => max acc (k + 1)
+        | none => max acc (acc + 1)
+      else acc) 0
   let action : CSEM (List WireDecl × List OutAssign) := do
-    let mut newWires : List WireDecl := []
+    let mut emittedWires : List WireDecl := []
     for w in m.wires do
+      let prevLen := (← get).wires.length
       let e' ← cseRewrite w.expr.opt
-      newWires := newWires ++ [{ w with expr := e' }]
+      let added := (← get).wires.drop prevLen
+      emittedWires := emittedWires ++ added ++ [{ w with expr := e' }]
     let mut newOuts : List OutAssign := []
     for o in m.outputs do
+      let prevLen := (← get).wires.length
       let e' ← cseRewrite o.expr.opt
+      let added := (← get).wires.drop prevLen
+      emittedWires := emittedWires ++ added
       newOuts := newOuts ++ [{ o with expr := e' }]
-    return (newWires, newOuts)
-  let ((ws, os), st) := action.run {}
-  { m with wires := st.wires ++ ws, outputs := os }
+    return (emittedWires, newOuts)
+  let ((ws, os), _) := action.run { nextId := initNextId }
+  { m with wires := ws, outputs := os }
 
 end LambdaHDL.DAG

@@ -14,6 +14,10 @@
 #include "../gen/Sim_CombMACChain_ElasticPipe2.hpp"
 #include "../gen/Sim_UARTTx.hpp"
 #include "../gen/Sim_SPIMaster.hpp"
+#include "../gen/Sim_DirectMappedCache16.hpp"
+#include "../gen/Sim_SplitToAXI4Bridge.hpp"
+#include "../gen/Sim_AsyncFIFO4DualClk.hpp"
+#include "../gen/Sim_WideProbe.hpp"
 #include "../gen/golden_vectors.h"
 
 static int test_mac() {
@@ -250,6 +254,106 @@ static int test_spi() {
   return 0;
 }
 
+static int test_cache() {
+  Sim_DirectMappedCache16 dut;
+  dut.reset();
+  int n = sizeof(kCacheVectors) / sizeof(kCacheVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kCacheVectors[i];
+    dut.cpu_req_valid = v.req_v; dut.cpu_req_we = v.req_we;
+    dut.cpu_req_addr = v.req_addr; dut.cpu_req_wdata = v.req_wdata;
+    dut.mem_resp_valid = v.mem_v; dut.mem_resp_data = v.mem_d;
+    dut.eval();
+    if ((uint8_t)dut.cpu_req_ready != v.exp_rdy || (uint8_t)dut.cpu_resp_valid != v.exp_resp_v ||
+        dut.cpu_resp_data != v.exp_resp_d || (uint8_t)dut.cpu_resp_hit != v.exp_hit ||
+        (uint8_t)dut.mem_req_valid != v.exp_mem_req ||
+        (v.exp_mem_req && (dut.mem_req_we != v.exp_mem_we ||
+         dut.mem_req_addr != v.exp_mem_addr || dut.mem_req_wdata != v.exp_mem_wdata))) {
+      std::printf("[FAIL] CppSim DirectMappedCache16 cyc %d\n", i);
+      return 1;
+    }
+    dut.tick();
+  }
+  std::printf("[PASS] CppSim Cache16       : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
+static int test_axi4_128b() {
+  Sim_SplitToAXI4Bridge dut;
+  dut.reset();
+  int n = sizeof(kAXI4BridgeVectors) / sizeof(kAXI4BridgeVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kAXI4BridgeVectors[i];
+    dut.req_valid = v.rv; dut.req_we = v.we; dut.req_burst = v.br;
+    dut.req_addr = v.addr; dut.req_tag = 0x15; dut.req_wmask = 0xF;
+    dut.req_wdata0 = v.wd0; dut.req_wdata1 = v.wd1; dut.req_wdata2 = v.wd2; dut.req_wdata3 = v.wd3;
+    dut.m_axi_awready = v.awr; dut.m_axi_wready = v.wr; dut.m_axi_arready = 1;
+    dut.m_axi_rvalid = v.rval; dut.m_axi_rid = 0x15; dut.m_axi_rlast = 1;
+    uint64_t rlo = ((uint64_t)0xBBBB0002ULL << 32) | (uint64_t)v.rd0;
+    uint64_t rhi = ((uint64_t)v.rd3 << 32) | (uint64_t)0xCCCC0003ULL;
+    dut.m_axi_rdata = WideBV<128>::from_words({rlo, rhi});
+    dut.eval();
+    if ((uint8_t)dut.m_axi_awvalid != v.exp_awv || (uint8_t)dut.m_axi_wvalid != v.exp_wv ||
+        dut.m_axi_wdata.word(0) != v.exp_wlo || dut.m_axi_wdata.word(1) != v.exp_whi ||
+        dut.resp_d0 != v.exp_d0 || dut.resp_d3 != v.exp_d3) {
+      std::printf("[FAIL] CppSim SplitToAXI4Bridge (128b) cyc %d\n", i);
+      return 1;
+    }
+    dut.tick();
+  }
+  std::printf("[PASS] CppSim AXI4Bridge128 : %d/%d cycles (WideBV<128>) matched Lean bit-for-bit\n", n, n);
+  return 0;
+}
+
+static int test_dualclk_async() {
+  Sim_AsyncFIFO4DualClk dut;
+  dut.reset();
+  int n = sizeof(kDualClkVectors) / sizeof(kDualClkVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kDualClkVectors[i];
+    dut.wr_valid = v.wr_v; dut.wr_data = v.wr_d; dut.rd_ready = v.rd_r;
+    dut.eval();
+    if ((uint8_t)dut.wr_ready != v.exp_wr_r || (uint8_t)dut.rd_valid != v.exp_rd_v ||
+        dut.rd_data != v.exp_rd_d) {
+      std::printf("[FAIL] CppSim AsyncFIFO4DualClk (3:2 async ratio) cyc %d\n", i);
+      return 1;
+    }
+    if (v.is_wr) dut.tick_wr(); else dut.tick_rd();
+  }
+  std::printf("[PASS] CppSim AsyncFIFO 3:2 : %d/%d async multi-clock ticks matched Lean bit-for-bit\n", n, n);
+  return 0;
+}
+
+static int test_wide_probe() {
+  Sim_WideProbe dut;
+  dut.reset();
+  // sext 65->70 on bit 64 set (1 << 64): high limb MUST be 0x3f (sign-extended!), NOT 0x01!
+  dut.x65 = WideBV<65>::from_words({0ULL, 1ULL});
+  // Wide shift count with upper limb nonzero (1 << 64): MUST saturate to 0, NOT shift by 0!
+  dut.sh70 = WideBV<70>::from_words({0ULL, 1ULL});
+  dut.w_en = true;
+  dut.w_data = WideBV<128>::from_words({0xDEADBEEFCAFEBABEULL, 0x123456789ABCDEF0ULL});
+  dut.eval();
+  if (dut.sext70.word(0) != 0ULL || dut.sext70.word(1) != 0x3fULL) {
+    std::printf("[FAIL] WideProbe sext(65->70): got {0x%llx, 0x%llx}, expected {0, 0x3f}\n",
+                (unsigned long long)dut.sext70.word(0), (unsigned long long)dut.sext70.word(1));
+    return 1;
+  }
+  if (dut.shl70.word(0) != 0ULL || dut.shl70.word(1) != 0ULL) {
+    std::printf("[FAIL] WideProbe wide shift saturation failed\n");
+    return 1;
+  }
+  dut.tick(); // writes 128-bit word into BRAM[0], rdata gets old 0
+  dut.w_en = false;
+  dut.tick(); // reads 128-bit word from BRAM[0]
+  if (dut.ram_rd.word(0) != 0xDEADBEEFCAFEBABEULL || dut.ram_rd.word(1) != 0x123456789ABCDEF0ULL) {
+    std::printf("[FAIL] WideProbe 128-bit BRAM readback mismatch\n");
+    return 1;
+  }
+  std::printf("[PASS] CppSim WideProbe     : WideBV sext(65->70), wide shift saturation & 128-bit BRAM passed!\n");
+  return 0;
+}
+
 int main() {
   int rc = 0;
   rc |= test_mac();
@@ -264,8 +368,12 @@ int main() {
   rc |= test_elastic_pipe();
   rc |= test_uart();
   rc |= test_spi();
+  rc |= test_cache();
+  rc |= test_axi4_128b();
+  rc |= test_dualclk_async();
+  rc |= test_wide_probe();
   if (rc == 0) {
-    std::printf("=== ALL 12 LAMBDA-HDL NATIVE C++17 SIMULATORS PASSED BIT-FOR-BIT ===\n");
+    std::printf("=== ALL 16 LAMBDA-HDL NATIVE C++17 SIMULATORS (INCL. 128B, WIDEBV SEXT & 3:2 ASYNC) PASSED ===\n");
   }
   return rc;
 }

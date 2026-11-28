@@ -25,7 +25,7 @@ open LambdaHDL HExpr LambdaHDL.Builder LambdaHDL.StdLib
 /-- Synthesizable, Z3-verified 8N1 UART Transmitter (`UARTTx`).
     `clksPerBit` sets cycles per serial bit (default `4` for fast simulation; e.g. `434` for 115200 baud @ 50 MHz). -/
 def uartTx (modName : String := "UARTTx") (clksPerBit : Nat := 4) : HModule :=
-  let cpb := max clksPerBit 2
+  let cpb := min (max clksPerBit 2) 65535
   buildModule modName do
     let txValid ← inputBit "tx_valid"
     let txData  ← inputBV  "tx_data" 8
@@ -81,7 +81,7 @@ def uartTx (modName : String := "UARTTx") (clksPerBit : Nat := 4) : HModule :=
     Shifts MSB-first on `mosi`, samples `miso` on rising `sclk` edge, asserts `rx_valid`
     for 1 cycle upon completing all 8 bits! -/
 def spiMaster (modName : String := "SPIMaster") (halfPeriod : Nat := 2) : HModule :=
-  let hp := max halfPeriod 1
+  let hp := min (max halfPeriod 1) 255
   buildModule modName do
     let startIn ← inputBit "start"
     let txByte  ← inputBV  "tx_byte" 8

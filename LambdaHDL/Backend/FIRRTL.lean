@@ -207,12 +207,14 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
     -- 1. Registers (`regreset` for scalar AND `Vec n` registers, bound to their clock domain!)
     for r in m.regs do
       let dom := m.findDomain r.domain
+      let rstExpr := if dom.resetActiveHigh then dom.rstName else s!"not({dom.rstName})"
       let initExpr ← emitInitVal "    " r.name r.ty r.init
-      emitStmt s!"    regreset {r.name} : {r.ty.toFirrtl}, {dom.clkName}, {dom.rstName}, {initExpr}"
+      emitStmt s!"    regreset {r.name} : {r.ty.toFirrtl}, {dom.clkName}, {rstExpr}, {initExpr}"
 
     -- 2. Explicit Memories (`syncBRAM`, `combLUT`, 2R1W `extraReads`, byte-masked `wStrb`, and `initData` ROMs)
     for mem in m.mems do
       let dom := m.findDomain mem.domain
+      let rstExpr := if dom.resetActiveHigh then dom.rstName else s!"not({dom.rstName})"
       let depth := 2 ^ mem.addrWidth
       let dw := max mem.dataWidth 1
       if isPureROM mem then
@@ -223,78 +225,85 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
         emitStmt s!"    wire {mem.name}_rdata : UInt<{dw}>"
         match mem.kind with
         | .syncBRAM =>
-          emitStmt s!"    regreset {mem.name}_rdata_r : UInt<{dw}>, {dom.clkName}, {dom.rstName}, UInt<{dw}>(0)"
+          emitStmt s!"    regreset {mem.name}_rdata_r : UInt<{dw}>, {dom.clkName}, {rstExpr}, UInt<{dw}>(0)"
           emitStmt s!"    connect {mem.name}_rdata, {mem.name}_rdata_r"
         | .combLUT => pure ()
         for rp in mem.extraReads do
           emitStmt s!"    wire {mem.name}_{rp.suffix}_rdata : UInt<{dw}>"
           match mem.kind with
           | .syncBRAM =>
-            emitStmt s!"    regreset {mem.name}_{rp.suffix}_rdata_r : UInt<{dw}>, {dom.clkName}, {dom.rstName}, UInt<{dw}>(0)"
+            emitStmt s!"    regreset {mem.name}_{rp.suffix}_rdata_r : UInt<{dw}>, {dom.clkName}, {rstExpr}, UInt<{dw}>(0)"
             emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {mem.name}_{rp.suffix}_rdata_r"
           | .combLUT => pure ()
       else
-        let rLat := match mem.kind with | .syncBRAM => 1 | .combLUT => 0
+        -- Use `read-latency => 0` + explicit output latch register for `.syncBRAM` so CIRCT `firtool`
+        -- ALWAYS emits true read-first (`rdata_r <= mem[r_addr]`) matching Lean, SMT2, CppSim, and Direct SV
+        -- even on simultaneous same-address read+write collisions!
         let byteMasked := mem.wStrb.isSome && (mem.dataWidth % 8 == 0) && (mem.dataWidth >= 8)
         let nBytes := max (mem.dataWidth / 8) 1
         let dataTyStr := if byteMasked then s!"UInt<8>[{nBytes}]" else s!"UInt<{dw}>"
         emitStmt s!"    mem {mem.name} :"
         emitStmt s!"      data-type => {dataTyStr}"
         emitStmt s!"      depth => {depth}"
-        emitStmt s!"      read-latency => {rLat}"
+        emitStmt s!"      read-latency => 0"
         emitStmt s!"      write-latency => 1"
         emitStmt s!"      reader => r"
         for rp in mem.extraReads do
           emitStmt s!"      reader => r_{rp.suffix}"
         emitStmt s!"      writer => w"
-        emitStmt s!"      read-under-write => undefined"
+        emitStmt s!"      read-under-write => old"
         let rDataExpr := if byteMasked then concatBytesFirrtl s!"{mem.name}.r.data" nBytes else s!"{mem.name}.r.data"
         emitStmt s!"    wire {mem.name}_rdata : UInt<{dw}>"
-        match mem.kind, mem.rEn.opt with
-        | .syncBRAM, .litBit true =>
-          emitStmt s!"    connect {mem.name}_rdata, {rDataExpr}"
-        | .syncBRAM, _ =>
-          emitStmt s!"    regreset {mem.name}_rhold : UInt<{dw}>, {dom.clkName}, {dom.rstName}, UInt<{dw}>(0)"
-          emitStmt s!"    regreset {mem.name}_ren_q : UInt<1>, {dom.clkName}, {dom.rstName}, UInt<1>(0)"
-          emitStmt s!"    connect {mem.name}_rdata, mux({mem.name}_ren_q, {rDataExpr}, {mem.name}_rhold)"
-        | .combLUT, _ =>
+        match mem.kind with
+        | .syncBRAM =>
+          emitStmt s!"    reg {mem.name}_rdata_r : UInt<{dw}>, {dom.clkName}"
+          emitStmt s!"    connect {mem.name}_rdata, {mem.name}_rdata_r"
+        | .combLUT =>
           emitStmt s!"    connect {mem.name}_rdata, {rDataExpr}"
         for rp in mem.extraReads do
           let rpExpr := if byteMasked then concatBytesFirrtl s!"{mem.name}.r_{rp.suffix}.data" nBytes
                         else s!"{mem.name}.r_{rp.suffix}.data"
           emitStmt s!"    wire {mem.name}_{rp.suffix}_rdata : UInt<{dw}>"
-          match mem.kind, rp.rEn.opt with
-          | .syncBRAM, .litBit true =>
-            emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {rpExpr}"
-          | .syncBRAM, _ =>
-            emitStmt s!"    regreset {mem.name}_{rp.suffix}_rhold : UInt<{dw}>, {dom.clkName}, {dom.rstName}, UInt<{dw}>(0)"
-            emitStmt s!"    regreset {mem.name}_{rp.suffix}_ren_q : UInt<1>, {dom.clkName}, {dom.rstName}, UInt<1>(0)"
-            emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, mux({mem.name}_{rp.suffix}_ren_q, {rpExpr}, {mem.name}_{rp.suffix}_rhold)"
-          | .combLUT, _ =>
+          match mem.kind with
+          | .syncBRAM =>
+            emitStmt s!"    reg {mem.name}_{rp.suffix}_rdata_r : UInt<{dw}>, {dom.clkName}"
+            emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {mem.name}_{rp.suffix}_rdata_r"
+          | .combLUT =>
             emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {rpExpr}"
 
     -- 3. Pre-declare local wires so expressions can reference them cleanly
     for w in m.wires do
       emitStmt s!"    wire {w.name} : {w.ty.toFirrtl}"
 
-    -- 4. True hierarchical submodule instances (`inst`) + output bindings
+    -- 4. True hierarchical submodule instances (`inst`) + external BlackBoxes (`extmodule`)
     for sub in m.submods do
       emitStmt s!"    inst {sub.instName} of {sub.moduleName}"
       emitStmt s!"    connect {sub.instName}.{m.domain.clkName}, {m.domain.clkName}"
       emitStmt s!"    connect {sub.instName}.{m.domain.rstName}, {m.domain.rstName}"
       for op in sub.outPorts do
         emitStmt s!"    node {sub.instName}_{op.name} = {sub.instName}.{op.name}"
+    for bb in m.blackboxes do
+      emitStmt s!"    inst {bb.instName} of {bb.moduleName}"
+      if bb.hasClock then
+        emitStmt s!"    connect {bb.instName}.{m.domain.clkName}, {m.domain.clkName}"
+        emitStmt s!"    connect {bb.instName}.{m.domain.rstName}, {m.domain.rstName}"
+      for op in bb.outPorts do
+        emitStmt s!"    node {bb.instName}_{op.name} = {bb.instName}.{op.name}"
 
     -- 5. Connect local wires (after verified `HExpr.opt`)
     for w in m.wires do
       let exprStr ← emitExpr "    " w.expr.opt
       emitStmt s!"    connect {w.name}, {exprStr}"
 
-    -- 6. Connect submodule inputs
+    -- 6. Connect submodule & blackbox inputs
     for sub in m.submods do
       for iw in sub.inWires do
         let exprStr ← emitExpr "    " iw.expr.opt
         emitStmt s!"    connect {sub.instName}.{iw.portName}, {exprStr}"
+    for bb in m.blackboxes do
+      for iw in bb.inWires do
+        let exprStr ← emitExpr "    " iw.expr.opt
+        emitStmt s!"    connect {bb.instName}.{iw.portName}, {exprStr}"
 
     -- 7. Connect memory ports
     for mem in m.mems do
@@ -332,12 +341,12 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
         emitStmt s!"    connect {mem.name}.r.addr, {rAddrStr}"
         let rDataExpr := if byteMasked then concatBytesFirrtl s!"{mem.name}.r.data" nBytes else s!"{mem.name}.r.data"
         match mem.kind, mem.rEn.opt with
-        | .syncBRAM, .litBit true => pure ()
+        | .syncBRAM, .litBit true =>
+          emitStmt s!"    connect {mem.name}_rdata_r, {rDataExpr}"
         | .syncBRAM, rEnOpt =>
           let rEnStr ← emitExpr "    " rEnOpt
-          emitStmt s!"    connect {mem.name}_ren_q, {rEnStr}"
-          emitStmt s!"    when {mem.name}_ren_q :"
-          emitStmt s!"      connect {mem.name}_rhold, {rDataExpr}"
+          emitStmt s!"    when {rEnStr} :"
+          emitStmt s!"      connect {mem.name}_rdata_r, {rDataExpr}"
         | .combLUT, _ => pure ()
         for rp in mem.extraReads do
           let rpAddrStr ← emitExpr "    " rp.rAddr.opt
@@ -347,12 +356,12 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
           emitStmt s!"    connect {mem.name}.r_{rp.suffix}.en, UInt<1>(1)"
           emitStmt s!"    connect {mem.name}.r_{rp.suffix}.addr, {rpAddrStr}"
           match mem.kind, rp.rEn.opt with
-          | .syncBRAM, .litBit true => pure ()
+          | .syncBRAM, .litBit true =>
+            emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata_r, {rpExpr}"
           | .syncBRAM, rEnOpt =>
             let rEnStr ← emitExpr "    " rEnOpt
-            emitStmt s!"    connect {mem.name}_{rp.suffix}_ren_q, {rEnStr}"
-            emitStmt s!"    when {mem.name}_{rp.suffix}_ren_q :"
-            emitStmt s!"      connect {mem.name}_{rp.suffix}_rhold, {rpExpr}"
+            emitStmt s!"    when {rEnStr} :"
+            emitStmt s!"      connect {mem.name}_{rp.suffix}_rdata_r, {rpExpr}"
           | .combLUT, _ => pure ()
         emitStmt s!"    connect {mem.name}.w.clk, {dom.clkName}"
         emitStmt s!"    connect {mem.name}.w.en, {wEnStr}"
@@ -423,11 +432,29 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
   let lines := #[header] ++ clkPorts ++ inPorts ++ outPorts ++ #[""] ++ st.stmts
   String.intercalate "\n" lines.toList
 
-/-- Emit a complete hierarchical `HDesign` as a FIRRTL 4.0 circuit. -/
+private def emitExtModule (clkName rstName : String) (bb : BlackBoxInst) : String := Id.run do
+  let mut lines : Array String := #[s!"  extmodule {bb.moduleName} :"]
+  if bb.hasClock then
+    lines := lines.push s!"    input {clkName} : Clock"
+    lines := lines.push s!"    input {rstName} : UInt<1>"
+  for iw in bb.inWires do
+    lines := lines.push s!"    input {iw.portName} : {iw.ty.toFirrtl}"
+  for op in bb.outPorts do
+    lines := lines.push s!"    output {op.name} : {op.ty.toFirrtl}"
+  lines := lines.push s!"    defname = {bb.moduleName}"
+  for (pk, pv) in bb.params do
+    lines := lines.push s!"    parameter {pk} = {pv}"
+  String.intercalate "\n" lines.toList
+
+/-- Emit a complete hierarchical `HDesign` as a FIRRTL 4.0 circuit (including `extmodule` BlackBoxes!). -/
 def emitDesign (d : HDesign) : String :=
   let header := s!"FIRRTL version 4.0.0\ncircuit {d.top} :\n"
+  let (_, extMods) := d.modules.foldl (fun (acc : List String × List String) m =>
+    m.blackboxes.foldl (fun (seen, out) bb =>
+      if seen.contains bb.moduleName then (seen, out)
+      else (bb.moduleName :: seen, out ++ [emitExtModule m.domain.clkName m.domain.rstName bb])) acc) ([], [])
   let mods := d.modules.map fun m => emitModule m (m.name == d.top)
-  header ++ String.intercalate "\n\n" mods ++ "\n"
+  header ++ String.intercalate "\n\n" (extMods ++ mods) ++ "\n"
 
 /-- Convenience helper to emit a standalone single `HModule` as a FIRRTL 4.0 circuit. -/
 def emitSingleModule (m : HModule) : String :=

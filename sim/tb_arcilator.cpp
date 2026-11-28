@@ -8,6 +8,8 @@
 #include "../gen/Arc_RRArbiter4.h"
 #include "../gen/Arc_UARTTx.h"
 #include "../gen/Arc_SPIMaster.h"
+#include "../gen/Arc_DirectMappedCache16.h"
+#include "../gen/Arc_SplitToAXI4Bridge.h"
 #include "../gen/golden_vectors.h"
 
 template <typename DUT>
@@ -157,6 +159,62 @@ static int test_arc_spi() {
   return 0;
 }
 
+static int test_arc_cache() {
+  ArcDirectMappedCache16 dut;
+  dut.set_reset(1);
+  arc_tick(dut);
+  dut.set_reset(0);
+  int n = sizeof(kCacheVectors) / sizeof(kCacheVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kCacheVectors[i];
+    dut.set_cpu_req_valid(v.req_v); dut.set_cpu_req_we(v.req_we);
+    dut.set_cpu_req_addr(v.req_addr); dut.set_cpu_req_wdata(v.req_wdata);
+    dut.set_mem_resp_valid(v.mem_v); dut.set_mem_resp_data(v.mem_d);
+    dut.eval();
+    if (dut.get_cpu_req_ready() != v.exp_rdy || dut.get_cpu_resp_valid() != v.exp_resp_v ||
+        dut.get_cpu_resp_data() != v.exp_resp_d || dut.get_cpu_resp_hit() != v.exp_hit ||
+        dut.get_mem_req_valid() != v.exp_mem_req ||
+        (v.exp_mem_req && (dut.get_mem_req_we() != v.exp_mem_we ||
+         dut.get_mem_req_addr() != v.exp_mem_addr || dut.get_mem_req_wdata() != v.exp_mem_wdata))) {
+      std::printf("[FAIL] arcilator DirectMappedCache16 cyc %d\n", i);
+      return 1;
+    }
+    arc_tick(dut);
+  }
+  std::printf("[PASS] arcilator Cache16       : %d/%d bit-exact\n", n, n);
+  return 0;
+}
+
+static int test_arc_axi4_128b() {
+  ArcSplitToAXI4Bridge dut;
+  dut.set_reset(1);
+  arc_tick(dut);
+  dut.set_reset(0);
+  int n = sizeof(kAXI4BridgeVectors) / sizeof(kAXI4BridgeVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kAXI4BridgeVectors[i];
+    dut.set_req_valid(v.rv); dut.set_req_we(v.we); dut.set_req_burst(v.br);
+    dut.set_req_addr(v.addr); dut.set_req_tag(0x15); dut.set_req_wmask(0xF);
+    dut.set_req_wdata0(v.wd0); dut.set_req_wdata1(v.wd1); dut.set_req_wdata2(v.wd2); dut.set_req_wdata3(v.wd3);
+    dut.set_m_axi_awready(v.awr); dut.set_m_axi_wready(v.wr); dut.set_m_axi_arready(1);
+    dut.set_m_axi_rvalid(v.rval); dut.set_m_axi_rid(0x15); dut.set_m_axi_rlast(1);
+    uint64_t rlo = ((uint64_t)0xBBBB0002ULL << 32) | (uint64_t)v.rd0;
+    uint64_t rhi = ((uint64_t)v.rd3 << 32) | (uint64_t)0xCCCC0003ULL;
+    dut.set_m_axi_rdata_word(0, rlo);
+    dut.set_m_axi_rdata_word(1, rhi);
+    dut.eval();
+    if (dut.get_m_axi_awvalid() != v.exp_awv || dut.get_m_axi_wvalid() != v.exp_wv ||
+        dut.get_m_axi_wdata_word(0) != v.exp_wlo || dut.get_m_axi_wdata_word(1) != v.exp_whi ||
+        dut.get_resp_d0() != v.exp_d0 || dut.get_resp_d3() != v.exp_d3) {
+      std::printf("[FAIL] arcilator SplitToAXI4Bridge (128b) cyc %d\n", i);
+      return 1;
+    }
+    arc_tick(dut);
+  }
+  std::printf("[PASS] arcilator AXI4Bridge128 : %d/%d bit-exact (128-bit wide ports!)\n", n, n);
+  return 0;
+}
+
 int main() {
   int rc = 0;
   rc |= test_arc_mac();
@@ -165,8 +223,10 @@ int main() {
   rc |= test_arc_arb();
   rc |= test_arc_uart();
   rc |= test_arc_spi();
+  rc |= test_arc_cache();
+  rc |= test_arc_axi4_128b();
   if (rc == 0) {
-    std::printf("=== ALL 6 NATIVE COMPILED CIRCT ARCILATOR LLVM MODELS PASSED BIT-FOR-BIT ===\n");
+    std::printf("=== ALL 8 NATIVE COMPILED CIRCT ARCILATOR LLVM MODELS (INCL. 128B & CACHE) PASSED ===\n");
   }
   return rc;
 }

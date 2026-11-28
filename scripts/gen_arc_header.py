@@ -45,21 +45,38 @@ for s in m["states"]:
     off = s["offset"]
     bits = s["numBits"]
     cty = c_type(bits)
-    if cty is None:
-        continue
-    mask = (1 << bits) - 1
-    if s["type"] == "input":
-        lines.append(
-            f"  inline void set_{pname}({cty} v) {{ "
-            f"{cty} mv = static_cast<{cty}>(v & 0x{mask:x}ULL); "
-            f"std::memcpy(storage + {off}, &mv, sizeof({cty})); }}"
-        )
+    if cty is not None:
+        mask = (1 << bits) - 1
+        if s["type"] == "input":
+            lines.append(
+                f"  inline void set_{pname}({cty} v) {{ "
+                f"{cty} mv = static_cast<{cty}>(v & 0x{mask:x}ULL); "
+                f"std::memcpy(storage + {off}, &mv, sizeof({cty})); }}"
+            )
+        else:
+            lines.append(
+                f"  inline {cty} get_{pname}() const {{ "
+                f"{cty} v = 0; std::memcpy(&v, storage + {off}, sizeof({cty})); "
+                f"return static_cast<{cty}>(v & 0x{mask:x}ULL); }}"
+            )
     else:
-        lines.append(
-            f"  inline {cty} get_{pname}() const {{ "
-            f"{cty} v = 0; std::memcpy(&v, storage + {off}, sizeof({cty})); "
-            f"return static_cast<{cty}>(v & 0x{mask:x}ULL); }}"
-        )
+        nwords = (bits + 63) // 64
+        top_bits = bits % 64
+        top_mask = 0xFFFFFFFFFFFFFFFF if top_bits == 0 else ((1 << top_bits) - 1)
+        if s["type"] == "input":
+            lines.append(
+                f"  inline void set_{pname}_word(size_t idx, uint64_t v) {{ "
+                f"if (idx >= {nwords}) return; "
+                f"if (idx == {nwords - 1}) v &= 0x{top_mask:x}ULL; "
+                f"std::memcpy(storage + {off} + idx * 8, &v, 8); }}"
+            )
+        else:
+            lines.append(
+                f"  inline uint64_t get_{pname}_word(size_t idx) const {{ "
+                f"if (idx >= {nwords}) return 0ULL; "
+                f"uint64_t v = 0; std::memcpy(&v, storage + {off} + idx * 8, 8); "
+                f"if (idx == {nwords - 1}) v &= 0x{top_mask:x}ULL; return v; }}"
+            )
 
 lines.append("};")
 lines.append("")

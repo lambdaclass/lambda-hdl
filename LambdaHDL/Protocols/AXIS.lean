@@ -57,6 +57,7 @@ def axisSkid (modName : String := "AXISSkid32") (dataW : Nat := 32) : HModule :=
     -- 1-inductive ARM IHI 0051A stability monitor shadow regs
     let prevHold ← reg (ty := .bit)      "prev_hold" false
     let prevData ← reg (ty := .bv dataW) "prev_data" (BitVec.ofNat dataW 0)
+    let prevKeep ← reg (ty := .bv keepW) "prev_keep" (BitVec.ofNat keepW 0)
     let prevLast ← reg (ty := .bit)      "prev_last" false
 
     let sReady ← wire "s_ready_w" (~~~skidV.val)
@@ -89,6 +90,7 @@ def axisSkid (modName : String := "AXISSkid32") (dataW : Nat := 32) : HModule :=
     alwaysRule "rule_axis_monitor" do
       assign prevHold (outV.val &&& ~~~mReady)
       assign prevData outD.val
+      assign prevKeep outK.val
       assign prevLast outL.val
 
     assertProp "axis_no_skid_when_out_empty" (~~~(skidV.val &&& ~~~outV.val))
@@ -97,6 +99,8 @@ def axisSkid (modName : String := "AXISSkid32") (dataW : Nat := 32) : HModule :=
       "ARM AXIS violation: TVALID dropped while TREADY was low"
     assertProp "axis_tdata_stable"  (~~~prevHold.val ||| (outD.val === prevData.val))
       "ARM AXIS violation: TDATA changed while TVALID && !TREADY"
+    assertProp "axis_tkeep_stable"  (~~~prevHold.val ||| (outK.val === prevKeep.val))
+      "ARM AXIS violation: TKEEP changed while TVALID && !TREADY"
     assertProp "axis_tlast_stable"  (~~~prevHold.val ||| ~~~(.bXor outL.val prevLast.val))
       "ARM AXIS violation: TLAST changed while TVALID && !TREADY"
 
@@ -129,6 +133,7 @@ def axisWidthUp32to64 (modName : String := "AXISWidthUp32to64") : HModule :=
 
     let prevHold ← reg (ty := .bit)   "prev_hold" false
     let prevData ← reg (ty := .bv 64) "prev_data" 0#64
+    let prevKeep ← reg (ty := .bv 8)  "prev_keep" 0#8
     let prevLast ← reg (ty := .bit)   "prev_last" false
 
     let outFree ← wire "out_free" (~~~outV.val ||| mReady)
@@ -166,12 +171,15 @@ def axisWidthUp32to64 (modName : String := "AXISWidthUp32to64") : HModule :=
     alwaysRule "rule_widthup_monitor" do
       assign prevHold (outV.val &&& ~~~mReady)
       assign prevData outD.val
+      assign prevKeep outK.val
       assign prevLast outL.val
 
     assertProp "widthup_tvalid_stable" (~~~prevHold.val ||| outV.val)
       "AXISWidthUp32to64 violation: TVALID dropped while TREADY was low"
     assertProp "widthup_tdata_stable"  (~~~prevHold.val ||| (outD.val === prevData.val))
       "AXISWidthUp32to64 violation: TDATA changed while TVALID && !TREADY"
+    assertProp "widthup_tkeep_stable"  (~~~prevHold.val ||| (outK.val === prevKeep.val))
+      "AXISWidthUp32to64 violation: TKEEP changed while TVALID && !TREADY"
     assertProp "widthup_tlast_stable"  (~~~prevHold.val ||| ~~~(.bXor outL.val prevLast.val))
       "AXISWidthUp32to64 violation: TLAST changed while TVALID && !TREADY"
 

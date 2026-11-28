@@ -163,6 +163,8 @@ def asyncFIFO4DualClk (modName : String := "AsyncFIFO4DualClk") (dataW : Nat := 
       let rdFire   ← wire "rd_fire"    (rdValid &&& rdReady)
       let rBinNext  ← wire "rbin_next"  (rBin.val + .litBV 1#3)
       let rGrayNext ← wire "rgray_next" (binToGray3 rBinNext)
+      -- Prefetch next slot on pop (`rdFire`) so consecutive accepted reads return `[w0, w1, ...]` with zero duplicates!
+      let rdSlot    ← wire "rd_slot_w"  (.mux rdFire (HExpr.bvSlice rBinNext 0 2) (HExpr.bvSlice rBin.val 0 2))
 
       whenRule "rule_rd_pop" rdFire do
         assign rBin  rBinNext
@@ -172,7 +174,7 @@ def asyncFIFO4DualClk (modName : String := "AsyncFIFO4DualClk") (dataW : Nat := 
       cdcSyncRule "rule_cdc_wr_to_rd" do
         assign wGrayS1 wGray.val
         assign wGrayS2 wGrayS1.val
-        assign rdDataR (mem.idx (by omega) (HExpr.bvSlice rBin.val 0 2))
+        assign rdDataR (mem.idx (by omega) rdSlot)
 
       output "rd_valid" rdValid
       output "rd_data"  rdDataR.val

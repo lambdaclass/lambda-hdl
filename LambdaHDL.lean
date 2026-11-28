@@ -1,6 +1,7 @@
 import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
+import LambdaHDL.Core.Refinement
 import LambdaHDL.Core.Builder
 import LambdaHDL.Core.Check
 import LambdaHDL.Core.Pipeline
@@ -14,6 +15,7 @@ import LambdaHDL.Core.AutoSchedule
 import LambdaHDL.Core.AutoPipeline
 import LambdaHDL.Core.Bundle
 import LambdaHDL.Core.EHR
+import LambdaHDL.Core.FSM
 import LambdaHDL.StdLib
 import LambdaHDL.Protocols.AXI4
 import LambdaHDL.Protocols.AXI4Lite
@@ -21,6 +23,7 @@ import LambdaHDL.Protocols.AXI4Mux4
 import LambdaHDL.Protocols.AXI4Burst
 import LambdaHDL.Protocols.AXIS
 import LambdaHDL.Protocols.AXI4Crossbar
+import LambdaHDL.Protocols.Cache
 import LambdaHDL.Protocols.Peripherals
 import LambdaHDL.Protocols.AsyncFIFO
 import LambdaHDL.Sim.VCD

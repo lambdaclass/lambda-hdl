@@ -1,8 +1,13 @@
 import LambdaHDL
 
+#print axioms LambdaHDL.Refinement.run_refines
+#print axioms LambdaHDL.Refinement.cacheMemories_eq
+
 #print axioms LambdaHDL.Proofs.eval_opt
 #print axioms LambdaHDL.Proofs.regUpdate_apply_opt
 #print axioms LambdaHDL.Proofs.stepRule_opt
+#print axioms LambdaHDL.Proofs.stepModule_opt_eq
+#print axioms LambdaHDL.Proofs.runModule_opt_eq
 #print axioms LambdaHDL.Proofs.stepRule_false
 #print axioms LambdaHDL.Proofs.setBV_commute
 #print axioms LambdaHDL.Proofs.setBit_commute
@@ -33,9 +38,15 @@ import LambdaHDL
 #print axioms LambdaHDL.AutoSchedule.autoSchedule_pairwise_commute
 #print axioms LambdaHDL.AutoSchedule.autoSchedule_perm_sound
 #print axioms LambdaHDL.AutoSchedule.autoSchedule_reverse_sound
+#print axioms LambdaHDL.AutoSchedule.stepModule_autoSchedule_perm_eq
 #print axioms LambdaHDL.DCE.eval_eq_of_envAgreeOn
 #print axioms LambdaHDL.DCE.dceWires_sound
 #print axioms LambdaHDL.DCE.dceWires_eval_expr_sound
+#print axioms LambdaHDL.DCE.evalWires_idempotent
+#print axioms LambdaHDL.DCE.stepModule_dce_eq
+#print axioms LambdaHDL.FSM.muxCase_nil
+#print axioms LambdaHDL.FSM.muxCase_cons_true
+#print axioms LambdaHDL.FSM.switchExpr_nil
 #print axioms LambdaHDL.AutoPipeline.stageOf_mono
 #print axioms LambdaHDL.AutoPipeline.substRefs_eval
 #print axioms LambdaHDL.Proofs.autoPipe_delayChain_step

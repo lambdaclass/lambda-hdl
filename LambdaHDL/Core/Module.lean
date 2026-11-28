@@ -140,6 +140,16 @@ structure HAssume where
 def HAssume.opt (a : HAssume) : HAssume :=
   { a with cond := a.cond.opt }
 
+/-- Synchronous formal reachability cover point (`cover(cond)` when `!reset`):
+    Z3 proves `sat` (witness exists) to guarantee non-vacuity and dump witness `.vcd`s! -/
+structure HCover where
+  name : String
+  cond : HExpr .bit
+  msg  : String
+
+def HCover.opt (c : HCover) : HCover :=
+  { c with cond := c.cond.opt }
+
 /-- Input wiring entry for a submodule instance (`childPort := parentExpr`). -/
 structure SubInputWire where
   portName : String
@@ -151,6 +161,16 @@ structure SubInputWire where
 structure SubModInst where
   instName   : String
   moduleName : String
+  inWires    : List SubInputWire
+  outPorts   : List PortDecl
+
+/-- External vendor hard-macro / IP BlackBox instantiation (e.g., Xilinx `MMCME2_ADV` PLL,
+    `BUFGCE`, Sky130 SRAM macro). Emits FIRRTL `extmodule` and parameterized SystemVerilog! -/
+structure BlackBoxInst where
+  instName   : String
+  moduleName : String
+  params     : List (String × String) := []
+  hasClock   : Bool := true
   inWires    : List SubInputWire
   outPorts   : List PortDecl
 
@@ -172,9 +192,11 @@ structure HModule where
   regs         : List RegDecl        := []
   mems         : List MemDecl        := []
   submods      : List SubModInst     := []
+  blackboxes   : List BlackBoxInst   := []
   rules        : List HRule          := []
   asserts      : List HAssert        := []
   assumes      : List HAssume        := []
+  covers       : List HCover         := []
 
 /-- All clock domains belonging to a module (primary domain + any extra CDC domains). -/
 def HModule.allDomains (m : HModule) : List ClockDomain :=
@@ -187,9 +209,9 @@ def HModule.findDomain (m : HModule) (domName : String) : ClockDomain :=
 /-- Optimize all expressions inside an `HModule` via the verified `HExpr.opt` pass. -/
 def HModule.opt (m : HModule) : HModule :=
   { m with
-    outputs := m.outputs.map fun o => { o with expr := o.expr.opt }
-    wires   := m.wires.map fun w => { w with expr := w.expr.opt }
-    mems    := m.mems.map fun mem =>
+    outputs    := m.outputs.map fun o => { o with expr := o.expr.opt }
+    wires      := m.wires.map fun w => { w with expr := w.expr.opt }
+    mems       := m.mems.map fun mem =>
       { mem with
         rAddr      := mem.rAddr.opt
         rEn        := mem.rEn.opt
@@ -198,11 +220,14 @@ def HModule.opt (m : HModule) : HModule :=
         wData      := mem.wData.opt
         extraReads := mem.extraReads.map fun rp => { rp with rAddr := rp.rAddr.opt, rEn := rp.rEn.opt }
         wStrb      := mem.wStrb.map HExpr.opt }
-    submods := m.submods.map fun sub =>
+    submods    := m.submods.map fun sub =>
       { sub with inWires := sub.inWires.map fun iw => { iw with expr := iw.expr.opt } }
-    rules   := m.rules.map HRule.opt
-    asserts := m.asserts.map HAssert.opt
-    assumes := m.assumes.map HAssume.opt }
+    blackboxes := m.blackboxes.map fun bb =>
+      { bb with inWires := bb.inWires.map fun iw => { iw with expr := iw.expr.opt } }
+    rules      := m.rules.map HRule.opt
+    asserts    := m.asserts.map HAssert.opt
+    assumes    := m.assumes.map HAssume.opt
+    covers     := m.covers.map HCover.opt }
 
 /-- Hierarchical hardware design: bottom-up list of unique modules + top module name. -/
 structure HDesign where
@@ -229,7 +254,7 @@ def applyByteMask (oldWord newWord strb numBytes : Nat) : Nat :=
       (acc &&& (acc ^^^ (acc &&& byteMask))) ||| (newWord &&& byteMask)
     else acc) oldWord
 
-private def getExtraLatch (rt : MemRuntime) (suffix : String) : Nat :=
+def getExtraLatch (rt : MemRuntime) (suffix : String) : Nat :=
   match rt.extraLatches.find? (·.1 == suffix) with
   | some (_, v) => v
   | none        => 0
@@ -388,6 +413,70 @@ def stepModule (fuel : Nat) (lookupMod : String → Option HModule)
       { data := nextData, syncLatch := nextLatch, extraLatches := nextExtra }
     | none => st.mems memName
   (.mk nextRegs nextMems nextChildren, outEnv)
+
+/-- Step ONLY a single clock domain `domName` of a multi-clock module (e.g. `"wr"` vs `"rd"`
+    on `AsyncFIFO4DualClk`), allowing exact asynchronous clock-ratio simulation in pure Lean! -/
+def stepModuleDomain (domName : String) (m : HModule) (st : ModState) (inEnv : HEnv) :
+    ModState × HEnv :=
+  let env0 := m.inputs.foldl (fun env p =>
+    env.setVal (t := p.ty) p.name (inEnv.lookup p.ty p.name)) st.regs
+  let env1 := m.mems.foldl (fun env mem =>
+    match mem.kind with
+    | .syncBRAM =>
+      let rt := st.mems mem.name
+      let envA := env.setBV (w := mem.dataWidth) (mem.name ++ "_rdata") (BitVec.ofNat mem.dataWidth rt.syncLatch)
+      mem.extraReads.foldl (fun e rp =>
+        e.setBV (w := mem.dataWidth) s!"{mem.name}_{rp.suffix}_rdata"
+          (BitVec.ofNat mem.dataWidth (getExtraLatch rt rp.suffix))) envA
+    | .combLUT => env) env0
+  let env2 := m.wires.foldl (fun env w =>
+    env.setVal (t := w.ty) w.name (w.expr.eval env)) env1
+  let env3 := m.mems.foldl (fun env mem =>
+    match mem.kind with
+    | .combLUT =>
+      let depth := 2 ^ mem.addrWidth
+      let rAddr := (mem.rAddr.eval env).toNat % depth
+      let rVal  := (st.mems mem.name).data rAddr
+      let envA := env.setBV (w := mem.dataWidth) (mem.name ++ "_rdata") (BitVec.ofNat mem.dataWidth rVal)
+      mem.extraReads.foldl (fun e rp =>
+        let ra := (rp.rAddr.eval env).toNat % depth
+        let rv := (st.mems mem.name).data ra
+        e.setBV (w := mem.dataWidth) s!"{mem.name}_{rp.suffix}_rdata" (BitVec.ofNat mem.dataWidth rv)) envA
+    | .syncBRAM => env) env2
+  let readEnv := m.wires.foldl (fun env w =>
+    env.setVal (t := w.ty) w.name (w.expr.eval env)) env3
+  let outEnv := m.outputs.foldl (fun env o =>
+    env.setVal (t := o.ty) o.name (o.expr.eval readEnv)) HEnv.empty
+  let domRules := m.rules.filter fun r => (m.findDomain r.domain).name == domName
+  let nextRegs := domRules.foldl (stepRule readEnv) st.regs
+  let nextMems : String → MemRuntime := fun memName =>
+    match m.mems.find? (fun mem => mem.name == memName) with
+    | some mem =>
+      if (m.findDomain mem.domain).name == domName then
+        let cur := st.mems memName
+        let depth := 2 ^ mem.addrWidth
+        let rAddr := (mem.rAddr.eval readEnv).toNat % depth
+        let rEn   := mem.rEn.eval readEnv
+        let wEn   := mem.wEn.eval readEnv
+        let wAddr := (mem.wAddr.eval readEnv).toNat % depth
+        let wData := (mem.wData.eval readEnv).toNat
+        let nextData :=
+          if wEn then
+            match mem.wStrb with
+            | none => (fun a => if a == wAddr then wData else cur.data a)
+            | some strbExpr =>
+              let merged := applyByteMask (cur.data wAddr) wData (strbExpr.eval readEnv).toNat (max (mem.dataWidth / 8) 1)
+              (fun a => if a == wAddr then merged else cur.data a)
+          else cur.data
+        let nextLatch := if rEn then cur.data rAddr else cur.syncLatch
+        let nextExtra := mem.extraReads.map fun rp =>
+          let ra := (rp.rAddr.eval readEnv).toNat % depth
+          let re := rp.rEn.eval readEnv
+          (rp.suffix, if re then cur.data ra else getExtraLatch cur rp.suffix)
+        { data := nextData, syncLatch := nextLatch, extraLatches := nextExtra }
+      else st.mems memName
+    | none => st.mems memName
+  (.mk nextRegs nextMems st.children, outEnv)
 
 /-- Evaluate all `HAssert`s of a module in the given combinational environment;
     returns list of failing assertion messages (empty = all passed). -/

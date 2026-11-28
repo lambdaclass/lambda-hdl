@@ -54,15 +54,16 @@ def eq {dom : ClockDomain} {w : Nat} (a b : DSig dom (.bv w)) : DSig dom .bit :=
   ⟨HExpr.bvEq a.raw b.raw⟩
 
 /-- Explicit, synthesizable 2-Flip-Flop Clock-Domain Crossing synchronizer:
-    the ONLY sanctioned way to transport a `DSig srcDom (.bv w)` into `dstDom`! -/
+    switches to `dstDom` and allocates two `ASYNC_REG` `cdcSyncReg` flops updated via `cdcSyncRule`! -/
 def cdcCross2FF {srcDom : ClockDomain} (dstDom : ClockDomain) {w : Nat}
-    (pfx : String) (x : DSig srcDom (.bv w)) : ModuleM (DSig dstDom (.bv w)) := do
-  let ff1 ← reg (ty := .bv w) s!"{pfx}_cdc_ff1" (BitVec.ofNat w 0)
-  let ff2 ← reg (ty := .bv w) s!"{pfx}_cdc_ff2" (BitVec.ofNat w 0)
-  alwaysRule s!"rule_{pfx}_cdc_sync" do
-    ff1 <== x.raw
-    ff2 <== ff1.val
-  return ⟨ff2.val⟩
+    (pfx : String) (x : DSig srcDom (.bv w)) : ModuleM (DSig dstDom (.bv w)) :=
+  inDomain dstDom do
+    let ff1 ← cdcSyncReg (ty := .bv w) s!"{pfx}_cdc_ff1" (BitVec.ofNat w 0)
+    let ff2 ← cdcSyncReg (ty := .bv w) s!"{pfx}_cdc_ff2" (BitVec.ofNat w 0)
+    cdcSyncRule s!"rule_{pfx}_cdc_sync" do
+      ff1 <== x.raw
+      ff2 <== ff1.val
+    return ⟨ff2.val⟩
 
 /-- Theorem: domain-safe addition preserves exact underlying `HExpr.eval`. -/
 theorem add_eval {dom : ClockDomain} {w : Nat} (env : HEnv) (a b : DSig dom (.bv w)) :

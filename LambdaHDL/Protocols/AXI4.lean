@@ -117,11 +117,13 @@ def splitToAXI4Bridge (modName : String := "SplitToAXI4Bridge") : HModule :=
     let rLast   ← inputBit "m_axi_rlast"
 
     -- Registered AR channel (supports both 1-beat ARLEN=0 and 4-beat 64B INCR burst ARLEN=3!)
-    let arValidR ← reg (ty := .bit)    "ar_valid_r" false
-    let arAddrR  ← reg (ty := .bv 32)  "ar_addr_r"  0#32
-    let arIdR    ← reg (ty := .bv 8)   "ar_id_r"    0#8
-    let arLenR   ← reg (ty := .bv 8)   "ar_len_r"   0#8
-    let rBeatR   ← reg (ty := .bv 2)   "r_beat_r"   0#2
+    let arValidR      ← reg (ty := .bit)    "ar_valid_r"      false
+    let arAddrR       ← reg (ty := .bv 32)  "ar_addr_r"       0#32
+    let arIdR         ← reg (ty := .bv 8)   "ar_id_r"         0#8
+    let arLenR        ← reg (ty := .bv 8)   "ar_len_r"        0#8
+    let rBeatR        ← reg (ty := .bv 2)   "r_beat_r"        0#2
+    let rBurstActiveR ← reg (ty := .bit)    "r_burst_active_r" false
+    let rInflightR    ← reg (ty := .bv 4)   "r_inflight_r"    0#4
 
     -- Registered AW + W channels (supports BOTH 1-beat AWLEN=0 AND 4-beat 64B INCR burst AWLEN=3!)
     let awValidR  ← reg (ty := .bit)    "aw_valid_r"   false
@@ -138,16 +140,18 @@ def splitToAXI4Bridge (modName : String := "SplitToAXI4Bridge") : HModule :=
     let bDoneCnt ← reg (ty := .bv 32)  "b_done_cnt" 0#32
 
     -- Shadow monitor registers for 1-inductive ARM IHI 0022E stability proofs!
-    let prevArHold ← reg (ty := .bit)   "prev_ar_hold" false
-    let prevArAddr ← reg (ty := .bv 32) "prev_ar_addr" 0#32
-    let prevArId   ← reg (ty := .bv 8)  "prev_ar_id"   0#8
-    let prevArLen  ← reg (ty := .bv 8)  "prev_ar_len"  0#8
-    let prevAwHold ← reg (ty := .bit)   "prev_aw_hold" false
-    let prevAwAddr ← reg (ty := .bv 32) "prev_aw_addr" 0#32
-    let prevAwLen  ← reg (ty := .bv 8)  "prev_aw_len"  0#8
-    let prevWHold  ← reg (ty := .bit)   "prev_w_hold"  false
-    let prevWStrb  ← reg (ty := .bv 16) "prev_w_strb"  0#16
-    let prevWLast  ← reg (ty := .bit)   "prev_w_last"  true
+    let prevArHold ← reg (ty := .bit)    "prev_ar_hold" false
+    let prevArAddr ← reg (ty := .bv 32)  "prev_ar_addr" 0#32
+    let prevArId   ← reg (ty := .bv 8)   "prev_ar_id"   0#8
+    let prevArLen  ← reg (ty := .bv 8)   "prev_ar_len"  0#8
+    let prevAwHold ← reg (ty := .bit)    "prev_aw_hold" false
+    let prevAwAddr ← reg (ty := .bv 32)  "prev_aw_addr" 0#32
+    let prevAwId   ← reg (ty := .bv 8)   "prev_aw_id"   0#8
+    let prevAwLen  ← reg (ty := .bv 8)   "prev_aw_len"  0#8
+    let prevWHold  ← reg (ty := .bit)    "prev_w_hold"  false
+    let prevWData  ← reg (ty := .bv 128) "prev_w_data"  0#128
+    let prevWStrb  ← reg (ty := .bv 16)  "prev_w_strb"  0#16
+    let prevWLast  ← reg (ty := .bit)    "prev_w_last"  true
 
     -- Combinational handshake & formatting wires
     let byteAddr ← wire "byte_addr_w" (HExpr.bvCat (HExpr.bvCat (.litBV 0#14) reqAddr) (.litBV 0#2))
@@ -155,12 +159,19 @@ def splitToAXI4Bridge (modName : String := "SplitToAXI4Bridge") : HModule :=
     let wStrb16  ← wire "wstrb_16_w"  (expandWordMaskToStrb16 reqWmask)
 
     let wInBurst    ← wire "w_in_burst"    (~~~(wBeatRemR.val === .litBV 0#2))
-    let canAcceptRd ← wire "can_accept_rd" (~~~arValidR.val)
+    -- Prevent legal AXI4 read-burst interleaving from corrupting `r_beat_r`:
+    -- single-beat reads pipeline freely when no burst is active; a 4-beat burst waits for prior reads to drain
+    -- and holds exclusive `rBurstActiveR` until its `RLAST` completes!
+    let rEmpty      ← wire "r_empty_w"     (rInflightR.val === .litBV 0#4)
+    let rHasRoom    ← wire "r_has_room_w"  (.bvUlt rInflightR.val (.litBV 15#4))
+    let canAcceptRd ← wire "can_accept_rd"
+      (~~~arValidR.val &&& ~~~rBurstActiveR.val &&& (.mux reqBurst rEmpty rHasRoom))
     let canAcceptWr ← wire "can_accept_wr"
       (.mux wInBurst (~~~wValidR.val) (~~~awValidR.val &&& ~~~wValidR.val))
     let reqReadyW   ← wire "req_ready_w"   (.mux reqWe canAcceptWr canAcceptRd)
 
     let acceptRd     ← wire "accept_rd"      (reqValid &&& ~~~reqWe &&& canAcceptRd)
+    let rRespDone    ← wire "r_resp_done"    (rValid &&& rLast)
     let acceptWrHead ← wire "accept_wr_head" (reqValid &&& reqWe &&& ~~~wInBurst &&& canAcceptWr)
     let acceptWrBeat ← wire "accept_wr_beat" (reqValid &&& reqWe &&& wInBurst &&& canAcceptWr)
     let arDone       ← wire "ar_done"        (arValidR.val &&& arReady)
@@ -177,12 +188,22 @@ def splitToAXI4Bridge (modName : String := "SplitToAXI4Bridge") : HModule :=
       assign arAddrR  byteAddr
       assign arIdR    reqTag
       assign arLenR   (.mux reqBurst (.litBV 3#8) (.litBV 0#8))
+      assign rBurstActiveR reqBurst
 
     whenRule "rule_ar_clear" arDone do
       assign arValidR (.litBit false)
 
     whenRule "rule_r_beat_track" rValid do
       assign rBeatR (.mux rLast (.litBV 0#2) (rBeatR.val + .litBV 1#2))
+
+    whenRule "rule_r_burst_clear" (rRespDone &&& rBurstActiveR.val) do
+      assign rBurstActiveR (.litBit false)
+
+    whenRule "rule_r_inflight_inc" (acceptRd &&& ~~~rRespDone) do
+      assign rInflightR (rInflightR.val + .litBV 1#4)
+
+    whenRule "rule_r_inflight_dec" (~~~acceptRd &&& rRespDone &&& ~~~rEmpty) do
+      assign rInflightR (rInflightR.val - .litBV 1#4)
 
     whenRule "rule_wr_accept" acceptWrHead do
       assign awValidR  (.litBit true)
@@ -219,12 +240,14 @@ def splitToAXI4Bridge (modName : String := "SplitToAXI4Bridge") : HModule :=
       assign prevArLen  arLenR.val
       assign prevAwHold (awValidR.val &&& ~~~awReady)
       assign prevAwAddr awAddrR.val
+      assign prevAwId   awIdR.val
       assign prevAwLen  awLenR.val
       assign prevWHold  (wValidR.val &&& ~~~wReady)
+      assign prevWData  wDataR.val
       assign prevWStrb  wStrbR.val
       assign prevWLast  wLastR.val
 
-    -- ARM AMBA AXI4 (IHI 0022E) Formal Protocol Stability Assertions (10 Live 1-Inductive HAsserts)!
+    -- ARM AMBA AXI4 (IHI 0022E) Formal Protocol Stability Assertions (12 Live 1-Inductive HAsserts)!
     assertProp "axi4_arvalid_stable" (~~~prevArHold.val ||| arValidR.val)
       "ARM AXI4 violation: ARVALID dropped while ARREADY was low"
     assertProp "axi4_araddr_stable"  (~~~prevArHold.val ||| (arAddrR.val === prevArAddr.val))
@@ -237,10 +260,14 @@ def splitToAXI4Bridge (modName : String := "SplitToAXI4Bridge") : HModule :=
       "ARM AXI4 violation: AWVALID dropped while AWREADY was low"
     assertProp "axi4_awaddr_stable"  (~~~prevAwHold.val ||| (awAddrR.val === prevAwAddr.val))
       "ARM AXI4 violation: AWADDR changed while AWVALID && !AWREADY"
+    assertProp "axi4_awid_stable"    (~~~prevAwHold.val ||| (awIdR.val === prevAwId.val))
+      "ARM AXI4 violation: AWID changed while AWVALID && !AWREADY"
     assertProp "axi4_awlen_stable"   (~~~prevAwHold.val ||| (awLenR.val === prevAwLen.val))
       "ARM AXI4 violation: AWLEN changed while AWVALID && !AWREADY"
     assertProp "axi4_wvalid_stable"  (~~~prevWHold.val ||| wValidR.val)
       "ARM AXI4 violation: WVALID dropped while WREADY was low"
+    assertProp "axi4_wdata_stable"   (~~~prevWHold.val ||| (wDataR.val === prevWData.val))
+      "ARM AXI4 violation: WDATA changed while WVALID && !WREADY"
     assertProp "axi4_wstrb_stable"   (~~~prevWHold.val ||| (wStrbR.val === prevWStrb.val))
       "ARM AXI4 violation: WSTRB changed while WVALID && !WREADY"
     assertProp "axi4_wlast_stable"   (~~~prevWHold.val ||| ~~~(.bXor wLastR.val prevWLast.val))

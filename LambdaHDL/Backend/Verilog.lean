@@ -89,16 +89,27 @@ private def emitResetAssigns (indent : String) (lhs : String) : (t : HType) → 
     (List.finRange n).flatMap fun i =>
       emitResetAssigns indent s!"{lhs}[{i.val}]" el (fn i)
 
-/-- Emit index modulo `n` in SystemVerilog. -/
-private def emitModIdx (n idxW : Nat) (ixExpr : String) : String :=
+/-- Emit index modulo `n` in SystemVerilog (always binds wide expressions to a temp wire so
+    part-selects are 100% valid IEEE 1800-2017 SystemVerilog in Yosys and Verilator!). -/
+private def emitModIdx (n idxW : Nat) (ixExpr : String) : EmitM String := do
   if n <= 1 then
-    "1'b0"
+    return "1'b0"
   else if isPow2 n then
     let b := clog2 n
-    if idxW <= b then ixExpr
-    else s!"({ixExpr})[{b - 1}:0]"
+    if idxW <= b then return ixExpr
+    else
+      let tmp ← freshName "mi"
+      emitDecl (svVarDecl tmp (.bv (max idxW 1)))
+      emitAssign s!"  assign {tmp} = {ixExpr};"
+      return s!"{tmp}[{b - 1}:0]"
   else
-    s!"(({ixExpr}) % {n})"
+    return s!"(({ixExpr}) % {n})"
+
+private def resetCond (dom : ClockDomain) : String :=
+  if dom.resetActiveHigh then dom.rstName else s!"!{dom.rstName}"
+
+private def notResetCond (dom : ClockDomain) : String :=
+  if dom.resetActiveHigh then s!"!{dom.rstName}" else dom.rstName
 
 /-- Emit a SystemVerilog expression for an already-optimized `HExpr`. -/
 private partial def emitExpr : {t : HType} → HExpr t → EmitM String
@@ -192,7 +203,7 @@ private partial def emitExpr : {t : HType} → HExpr t → EmitM String
   | _, .vecIdx (n := n) (idxW := idxW) _ v ix => do
     let sv ← emitExpr v
     let six ← emitExpr ix
-    let modIdx := emitModIdx n idxW six
+    let modIdx ← emitModIdx n idxW six
     return s!"{sv}[{modIdx}]"
 
 /-- Emit flattened port connections for a submodule instantiation. -/
@@ -277,7 +288,7 @@ def emitModule (m : HModule) : String :=
           memLines := memLines.push s!"    {mem.name}[{i}] = {dw}'d{v % (2 ^ dw)};"
         memLines := memLines.push "  end"
 
-    -- 5. Submodule output wires + hierarchical instantiations
+    -- 5. Submodule & external BlackBox output wires + hierarchical instantiations
     for sub in m.submods do
       for op in sub.outPorts do
         emitDecl (svVarDecl s!"{sub.instName}_{op.name}" op.ty)
@@ -291,6 +302,25 @@ def emitModule (m : HModule) : String :=
       for op in sub.outPorts do
         conns := conns ++ flattenPortConns op.name s!"{sub.instName}_{op.name}" op.ty
       subLines := subLines.push s!"  {sub.moduleName} {sub.instName} (\n{String.intercalate ",\n" conns}\n  );"
+    for bb in m.blackboxes do
+      for op in bb.outPorts do
+        emitDecl (svVarDecl s!"{bb.instName}_{op.name}" op.ty)
+      let mut conns : List String :=
+        if bb.hasClock then [
+          s!"    .{m.domain.clkName}({m.domain.clkName})",
+          s!"    .{m.domain.rstName}({m.domain.rstName})"
+        ] else []
+      for iw in bb.inWires do
+        let exprStr ← emitExpr iw.expr.opt
+        conns := conns ++ flattenPortConns iw.portName exprStr iw.ty
+      for op in bb.outPorts do
+        conns := conns ++ flattenPortConns op.name s!"{bb.instName}_{op.name}" op.ty
+      let paramStr :=
+        if bb.params.isEmpty then ""
+        else
+          let ps := bb.params.map fun (k, v) => s!".{k}({v})"
+          s!" #({String.intercalate ", " ps})"
+      subLines := subLines.push s!"  {bb.moduleName}{paramStr} {bb.instName} (\n{String.intercalate ",\n" conns}\n  );"
 
     -- 6. Local wire assignments
     for w in m.wires do
@@ -330,7 +360,7 @@ def emitModule (m : HModule) : String :=
       | .syncBRAM =>
         memLines := memLines.push s!"  always_ff @(posedge {dom.clkName}) begin"
         if romOnly then
-          memLines := memLines.push s!"    if ({dom.rstName}) begin"
+          memLines := memLines.push s!"    if ({resetCond dom}) begin"
           memLines := memLines.push s!"      {mem.name}_rdata <= {dw}'d0;"
           for rp in mem.extraReads do
             memLines := memLines.push s!"      {mem.name}_{rp.suffix}_rdata <= {dw}'d0;"
@@ -397,7 +427,7 @@ def emitModule (m : HModule) : String :=
       let domRules := m.rules.filter fun r => (m.findDomain r.domain).name == dom.name
       if !domRegs.isEmpty then
         seqLines := seqLines.push s!"  always_ff @(posedge {dom.clkName}) begin"
-        seqLines := seqLines.push s!"    if ({dom.rstName}) begin"
+        seqLines := seqLines.push s!"    if ({resetCond dom}) begin"
         for r in domRegs do
           for l in emitResetAssigns "      " (svIdent r.name) r.ty r.init do
             seqLines := seqLines.push l
@@ -422,7 +452,7 @@ def emitModule (m : HModule) : String :=
               | .setVecElem rName n idxW _ _ idx val =>
                 let iStr ← emitExpr idx.opt
                 let vStr ← emitExpr val.opt
-                let modIdx := emitModIdx n idxW iStr
+                let modIdx ← emitModIdx n idxW iStr
                 seqLines := seqLines.push s!"      {svIdent rName}[{modIdx}] <= {vStr};"
           | _ =>
             let gStr ← emitExpr gOpt
@@ -442,7 +472,7 @@ def emitModule (m : HModule) : String :=
               | .setVecElem rName n idxW _ _ idx val =>
                 let iStr ← emitExpr idx.opt
                 let vStr ← emitExpr val.opt
-                let modIdx := emitModIdx n idxW iStr
+                let modIdx ← emitModIdx n idxW iStr
                 seqLines := seqLines.push s!"        {svIdent rName}[{modIdx}] <= {vStr};"
             seqLines := seqLines.push "      end"
         seqLines := seqLines.push "    end"
@@ -452,7 +482,7 @@ def emitModule (m : HModule) : String :=
     if !m.asserts.isEmpty then
       seqLines := seqLines.push "  `ifndef SYNTHESIS"
       seqLines := seqLines.push s!"  always_ff @(posedge {m.domain.clkName}) begin"
-      seqLines := seqLines.push s!"    if (!{m.domain.rstName}) begin"
+      seqLines := seqLines.push s!"    if ({notResetCond m.domain}) begin"
       for a in m.asserts do
         let condStr ← emitExpr a.cond.opt
         seqLines := seqLines.push s!"      if (!({condStr})) begin"
@@ -464,7 +494,7 @@ def emitModule (m : HModule) : String :=
     if !m.assumes.isEmpty then
       seqLines := seqLines.push "  `ifdef FORMAL"
       seqLines := seqLines.push s!"  always_ff @(posedge {m.domain.clkName}) begin"
-      seqLines := seqLines.push s!"    if (!{m.domain.rstName}) begin"
+      seqLines := seqLines.push s!"    if ({notResetCond m.domain}) begin"
       for a in m.assumes do
         let condStr ← emitExpr a.cond.opt
         seqLines := seqLines.push s!"      // assume {a.name}: {a.msg}"
@@ -511,14 +541,14 @@ def emitSDCConstraints (m : HModule) (defaultPeriodNs : String := "10.0") : Stri
     let groups := m.allDomains.map fun d => s!"-group [get_clocks {d.clkName}]"
     lines := lines.push s!"set_clock_groups -asynchronous {String.intercalate " " groups}"
   for r in m.regs do
-    if r.cdcSync then
-      lines := lines.push s!"set_false_path -to [get_pins -hier *{svIdent r.name}*/D]"
+    if r.cdcSync && !r.name.endsWith "_s2" && !r.name.endsWith "_ff2" then
+      lines := lines.push s!"set_false_path -to [get_pins -hier *{svIdent r.name}_reg*/D]"
   String.intercalate "\n" lines.toList ++ "\n"
 
-/-- Emit Xilinx Vivado `.xdc` timing, `ASYNC_REG`, and CDC false-path constraints for an `HModule`. -/
+/-- Emit Xilinx Vivado `.xdc` timing, `ASYNC_REG`, and stage-1 CDC false-path constraints for an `HModule`. -/
 def emitXDCConstraints (m : HModule) (defaultPeriodNs : String := "10.0") : String := Id.run do
   let mut lines : Array String := #[
-    s!"# Auto-generated by LambdaHDL v0.13 Xilinx XDC Constraint Emitter for {m.name}",
+    s!"# Auto-generated by LambdaHDL v0.15 Xilinx XDC Constraint Emitter for {m.name}",
     ""
   ]
   for dom in m.allDomains do
@@ -529,6 +559,8 @@ def emitXDCConstraints (m : HModule) (defaultPeriodNs : String := "10.0") : Stri
   for r in m.regs do
     if r.cdcSync then
       lines := lines.push s!"set_property ASYNC_REG TRUE [get_cells -hier -filter \{NAME =~ *{svIdent r.name}*}]"
+      if !r.name.endsWith "_s2" && !r.name.endsWith "_ff2" then
+        lines := lines.push s!"set_false_path -to [get_pins -hier *{svIdent r.name}_reg*/D]"
       lines := lines.push s!"set_false_path -to [get_cells -hier -filter \{NAME =~ *{svIdent r.name}*}]"
   String.intercalate "\n" lines.toList ++ "\n"
 

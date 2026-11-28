@@ -121,18 +121,20 @@ structure RVOut (ty : HType) where
 
 /-- Builder state accumulated inside `ModuleM`. -/
 structure BuildState where
-  domain       : ClockDomain       := ClockDomain.default
-  extraDomains : Array ClockDomain := #[]
-  curDomain    : String            := "sys"
-  inputs       : Array PortDecl    := #[]
-  outputs      : Array OutAssign   := #[]
-  wires        : Array WireDecl    := #[]
-  regs         : Array RegDecl     := #[]
-  mems         : Array MemDecl     := #[]
-  submods      : Array SubModInst  := #[]
-  rules        : Array HRule       := #[]
-  asserts      : Array HAssert     := #[]
-  assumes      : Array HAssume     := #[]
+  domain       : ClockDomain         := ClockDomain.default
+  extraDomains : Array ClockDomain   := #[]
+  curDomain    : String              := "sys"
+  inputs       : Array PortDecl      := #[]
+  outputs      : Array OutAssign     := #[]
+  wires        : Array WireDecl      := #[]
+  regs         : Array RegDecl       := #[]
+  mems         : Array MemDecl       := #[]
+  submods      : Array SubModInst    := #[]
+  blackboxes   : Array BlackBoxInst  := #[]
+  rules        : Array HRule         := #[]
+  asserts      : Array HAssert       := #[]
+  assumes      : Array HAssume       := #[]
+  covers       : Array HCover        := #[]
 
 abbrev ModuleM := StateM BuildState
 
@@ -331,6 +333,20 @@ def assertProp (name : String) (cond : HExpr .bit) (msg : String) : ModuleM Unit
 def assumeProp (name : String) (cond : HExpr .bit) (msg : String) : ModuleM Unit :=
   modify fun s => { s with assumes := s.assumes.push { name, cond, msg } }
 
+/-- Declare a formal synchronous reachability cover point (`cover(cond)` when `!reset`).
+    Z3 verifies `sat` (confirming key hardware states are reachable!) and dumps witness `.vcd`s! -/
+def coverProp (name : String) (cond : HExpr .bit) (msg : String) : ModuleM Unit :=
+  modify fun s => { s with covers := s.covers.push { name, cond, msg } }
+
+/-- Instantiate an external vendor hard-macro / BlackBox (`extmodule` in FIRRTL,
+    parameterized module instantiation in SystemVerilog). Returns a `SubModHandle`. -/
+def blackbox (instName moduleName : String) (inWires : List SubInputWire)
+    (outPorts : List PortDecl) (params : List (String × String) := [])
+    (hasClock : Bool := true) : ModuleM SubModHandle := do
+  modify fun s => { s with blackboxes := s.blackboxes.push {
+    instName, moduleName, params, hasClock, inWires, outPorts } }
+  return { instName, outPorts }
+
 /-- Declare a `ReadyValid` input stream (`<pfx>_valid`, `<pfx>_data` inputs).
     Call `rvIn.driveReady readyExpr` to emit `<pfx>_ready` output! -/
 def rvInput (pfx : String) (dataTy : HType) : ModuleM (RVIn dataTy) := do
@@ -369,8 +385,10 @@ def buildModule (name : String) (prog : ModuleM Unit) : HModule :=
     regs         := st.regs.toList
     mems         := st.mems.toList
     submods      := st.submods.toList
+    blackboxes   := st.blackboxes.toList
     rules        := st.rules.toList
     asserts      := st.asserts.toList
-    assumes      := st.assumes.toList }
+    assumes      := st.assumes.toList
+    covers       := st.covers.toList }
 
 end LambdaHDL.Builder

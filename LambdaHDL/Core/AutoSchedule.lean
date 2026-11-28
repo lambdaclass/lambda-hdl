@@ -365,4 +365,21 @@ theorem autoSchedule_reverse_sound (regNames : List String) (rules : List HRule)
   autoSchedule_perm_sound regNames rules readEnv stateEnv
     (autoScheduleRules regNames rules).reverse (List.reverse_perm _).symm
 
+/-- **Whole-Module ORAAT Permutation Preservation (`stepModule_autoSchedule_perm_eq`)**:
+    For ANY `HModule m` scheduled via `autoScheduleModule m`, replacing its rules with
+    ANY permutation `rs'` produces the **EXACT SAME `(nextState, outEnv)`** under `stepModule`! -/
+theorem stepModule_autoSchedule_perm_eq (fuel : Nat) (lookupMod : String → Option HModule)
+    (m : HModule) (st : ModState) (inEnv : HEnv) (rs' : List HRule)
+    (hPerm : List.Perm (autoScheduleModule m).rules rs') :
+    LambdaHDL.stepModule fuel lookupMod { autoScheduleModule m with rules := rs' } st inEnv =
+      LambdaHDL.stepModule fuel lookupMod (autoScheduleModule m) st inEnv := by
+  unfold autoScheduleModule at hPerm ⊢
+  unfold LambdaHDL.stepModule
+  dsimp only at hPerm ⊢
+  have hRuleEq : ∀ (rEnv : HEnv),
+      rs'.foldl (LambdaHDL.stepRule rEnv) st.regs =
+        (autoScheduleRules (m.regs.map (·.name)) m.rules).foldl (LambdaHDL.stepRule rEnv) st.regs :=
+    fun rEnv => autoSchedule_perm_sound (m.regs.map (·.name)) m.rules rEnv st.regs rs' hPerm
+  cases fuel <;> simp only [hRuleEq]
+
 end LambdaHDL.AutoSchedule
