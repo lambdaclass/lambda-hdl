@@ -1,6 +1,6 @@
 .PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys clean
 
-DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop SkidBuffer32 RRArbiter4
+DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop SkidBuffer32 RRArbiter4 Sync2R1W256 ByteMaskBRAM256 LookupROM64 CombMACChain_ElasticPipe2
 
 all: build gen firtool cppsim verilator bmc lec arcilator audit
 
@@ -12,8 +12,8 @@ gen: build
 	lake exe lambda-hdl-gen
 
 firtool: gen
-	set -e; for d in $(DESIGNS) CDCSync2FF SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AsyncFIFO4 CombMACChain_Pipe2 DualSkidTop ContractGate; do \
-	  firtool --format=fir --disable-all-randomization --strip-debug-info --verification-flavor=if-else-fatal --lowering-options=disallowLocalVariables gen/$$d.fir -o gen/$${d}_firtool.sv; \
+	set -e; for d in $(DESIGNS) CDCSync2FF SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AsyncFIFO4 AsyncFIFO4DualClk CombMACChain_Pipe2 DualSkidTop ContractGate; do \
+	  firtool --format=fir --disable-all-randomization --strip-debug-info --verification-flavor=if-else-fatal --lowering-options=disallowLocalVariables,disallowPackedArrays gen/$$d.fir -o gen/$${d}_firtool.sv; \
 	done
 	@echo "=== Checking true hierarchy in gen/DualCoreTop_firtool.sv ==="
 	@grep -nE "^module |VecMACCore u_core" gen/DualCoreTop_firtool.sv
@@ -32,17 +32,11 @@ verilator: firtool
 	done
 	c++ -O2 -std=c++17 \
 	  -I$$(verilator -getenv VERILATOR_ROOT)/include -I$$(verilator -getenv VERILATOR_ROOT)/include/vltstd \
-	  -Isim/obj_firtool_PipelinedMAC4 -Isim/obj_firtool_GuardedFIFO4 -Isim/obj_firtool_SyncBRAM256 \
-	  -Isim/obj_firtool_DualCoreTop -Isim/obj_firtool_SkidBuffer32 -Isim/obj_firtool_RRArbiter4 \
+	  $$(for d in $(DESIGNS); do echo -Isim/obj_firtool_$$d; done) \
 	  sim/tb_showcase.cpp \
 	  $$(verilator -getenv VERILATOR_ROOT)/include/verilated.cpp \
 	  $$(verilator -getenv VERILATOR_ROOT)/include/verilated_threads.cpp \
-	  sim/obj_firtool_PipelinedMAC4/VPipelinedMAC4__ALL.a \
-	  sim/obj_firtool_GuardedFIFO4/VGuardedFIFO4__ALL.a \
-	  sim/obj_firtool_SyncBRAM256/VSyncBRAM256__ALL.a \
-	  sim/obj_firtool_DualCoreTop/VDualCoreTop__ALL.a \
-	  sim/obj_firtool_SkidBuffer32/VSkidBuffer32__ALL.a \
-	  sim/obj_firtool_RRArbiter4/VRRArbiter4__ALL.a \
+	  $$(for d in $(DESIGNS); do echo sim/obj_firtool_$$d/V$${d}__ALL.a; done) \
 	  -pthread -o sim/obj_firtool_DualCoreTop/run_firtool
 	./sim/obj_firtool_DualCoreTop/run_firtool
 	@echo "=== Verilator Flow B: Direct Standalone SystemVerilog ==="
@@ -52,17 +46,11 @@ verilator: firtool
 	done
 	c++ -O2 -std=c++17 \
 	  -I$$(verilator -getenv VERILATOR_ROOT)/include -I$$(verilator -getenv VERILATOR_ROOT)/include/vltstd \
-	  -Isim/obj_direct_PipelinedMAC4 -Isim/obj_direct_GuardedFIFO4 -Isim/obj_direct_SyncBRAM256 \
-	  -Isim/obj_direct_DualCoreTop -Isim/obj_direct_SkidBuffer32 -Isim/obj_direct_RRArbiter4 \
+	  $$(for d in $(DESIGNS); do echo -Isim/obj_direct_$$d; done) \
 	  sim/tb_showcase.cpp \
 	  $$(verilator -getenv VERILATOR_ROOT)/include/verilated.cpp \
 	  $$(verilator -getenv VERILATOR_ROOT)/include/verilated_threads.cpp \
-	  sim/obj_direct_PipelinedMAC4/VPipelinedMAC4__ALL.a \
-	  sim/obj_direct_GuardedFIFO4/VGuardedFIFO4__ALL.a \
-	  sim/obj_direct_SyncBRAM256/VSyncBRAM256__ALL.a \
-	  sim/obj_direct_DualCoreTop/VDualCoreTop__ALL.a \
-	  sim/obj_direct_SkidBuffer32/VSkidBuffer32__ALL.a \
-	  sim/obj_direct_RRArbiter4/VRRArbiter4__ALL.a \
+	  $$(for d in $(DESIGNS); do echo sim/obj_direct_$$d/V$${d}__ALL.a; done) \
 	  -pthread -o sim/obj_direct_DualCoreTop/run_direct
 	./sim/obj_direct_DualCoreTop/run_direct
 
@@ -83,12 +71,14 @@ bmc: gen
 
 lec: firtool
 	@echo "=== Exhaustive Non-Vacuous Backend LEC (Yosys Pure I/O Miter SAT: Direct SV === CIRCT firtool SV!) ==="
-	@set -e; for d in PipelinedMAC4 GuardedFIFO4 SkidBuffer32 RRArbiter4 SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AsyncFIFO4 DualSkidTop ContractGate; do \
+	@set -e; for d in PipelinedMAC4 GuardedFIFO4 SkidBuffer32 RRArbiter4 SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AsyncFIFO4 DualSkidTop ContractGate LookupROM64; do \
 	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; prep -top $$d; memory_map; flatten; rename $$d gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/$${d}_firtool.sv; prep -top $$d; memory_map; flatten; rename $$d gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter"; \
 	  echo "  [LEC PASS] Direct gen/$$d.sv === CIRCT gen/$${d}_firtool.sv (8-cycle pure I/O miter SAT proved!)"; \
 	done
-	@yosys -q -p "read_verilog -sv -DSYNTHESIS gen/CombMACChain_Pipe2.sv; prep -top CombMACChain_Pipe2; opt; rename CombMACChain_Pipe2 gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/CombMACChain_Pipe2_firtool.sv; prep -top CombMACChain_Pipe2; opt; rename CombMACChain_Pipe2 gate; design -copy-from gold -as gold gold; equiv_make gold gate equiv; prep -top equiv; equiv_simple -undef; equiv_induct -undef; equiv_status -assert"
-	@echo "  [LEC PASS] Direct gen/CombMACChain_Pipe2.sv === CIRCT gen/CombMACChain_Pipe2_firtool.sv (AutoPipeline LEC proved!)"
+	@set -e; for d in CombMACChain_Pipe2 CombMACChain_ElasticPipe2; do \
+	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; prep -top $$d; opt; rename $$d gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/$${d}_firtool.sv; prep -top $$d; opt; rename $$d gate; design -copy-from gold -as gold gold; equiv_make gold gate equiv; prep -top equiv; equiv_simple -undef; equiv_induct -undef; equiv_status -assert"; \
+	  echo "  [LEC PASS] Direct gen/$$d.sv === CIRCT gen/$${d}_firtool.sv (AutoPipeline LEC proved!)"; \
+	done
 	@echo "=== Non-Vacuity LEC Mutant Test (1-bit inverted output MUST fail sat -verify!) ==="
 	@sed 's/assign out_valid = /assign out_valid = ~/' gen/SkidBuffer32.sv > gen/SkidBuffer32_mutant.sv
 	@if yosys -q -p "read_verilog -sv -DSYNTHESIS gen/SkidBuffer32_mutant.sv; prep -top SkidBuffer32; memory_map; flatten; rename SkidBuffer32 gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/SkidBuffer32_firtool.sv; prep -top SkidBuffer32; memory_map; flatten; rename SkidBuffer32 gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter" 2>/dev/null; then \
@@ -110,6 +100,10 @@ audit: build
 
 yosys: firtool
 	yosys -p "read_verilog -sv -DSYNTHESIS gen/SyncBRAM256.sv; synth_xilinx -top SyncBRAM256 -family xc7; stat" | awk '/=== SyncBRAM256 ===/,/Estimated number/'
+	yosys -p "read_verilog -sv -DSYNTHESIS gen/Sync2R1W256.sv; synth_xilinx -top Sync2R1W256 -family xc7; stat" | awk '/=== Sync2R1W256 ===/,/Estimated number/'
+	yosys -p "read_verilog -sv -DSYNTHESIS gen/ByteMaskBRAM256.sv; synth_xilinx -top ByteMaskBRAM256 -family xc7; stat" | awk '/=== ByteMaskBRAM256 ===/,/Estimated number/'
+	yosys -p "read_verilog -sv -DSYNTHESIS gen/LookupROM64.sv; synth_xilinx -top LookupROM64 -family xc7; stat" | awk '/=== LookupROM64 ===/,/Estimated number/'
+	yosys -p "read_verilog -sv -DSYNTHESIS gen/AsyncFIFO4DualClk.sv; synth_xilinx -top AsyncFIFO4DualClk -family xc7; stat" | awk '/=== AsyncFIFO4DualClk ===/,/Estimated number/'
 	yosys -p "read_verilog -sv -DSYNTHESIS gen/DualCoreTop_firtool.sv; synth_xilinx -top DualCoreTop -family xc7; stat" | awk '/=== DualCoreTop ===/,/Estimated number/'
 	yosys -p "read_verilog -sv -DSYNTHESIS gen/SkidBuffer32.sv; synth_xilinx -top SkidBuffer32 -family xc7; stat" | awk '/=== SkidBuffer32 ===/,/Estimated number/'
 	yosys -p "read_verilog -sv -DSYNTHESIS gen/SplitToAXI4Bridge.sv; synth_xilinx -top SplitToAXI4Bridge -family xc7; stat" | awk '/=== SplitToAXI4Bridge ===/,/Estimated number/'

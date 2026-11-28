@@ -113,4 +113,78 @@ def asyncFIFO4 (modName : String := "AsyncFIFO4") (dataW : Nat := 32) : HModule 
 def asyncFIFO4Design : HDesign :=
   { top := "AsyncFIFO4", modules := [asyncFIFO4 "AsyncFIFO4" 32] }
 
+/-- **True Multi-Clock Dual-Domain Gray-Code Async FIFO (`AsyncFIFO4DualClk`)**:
+    Uses two completely independent hardware clock/reset domains (`wr_clk`/`wr_rst` and
+    `rd_clk`/`rd_rst`), verified statically by `Check.checkCDC` (every cross-domain Gray
+    pointer transfer passes exclusively through `cdcSyncReg` + `cdcSyncRule`!), emits
+    `(* ASYNC_REG = "TRUE" *)` flops, and generates `.sdc`/`.xdc` asynchronous clock-group
+    & false-path constraints! -/
+def asyncFIFO4DualClk (modName : String := "AsyncFIFO4DualClk") (dataW : Nat := 32) : HModule :=
+  let wrDom := ClockDomain.mkNamed "wr" "wr_clk" "wr_rst"
+  let rdDom := ClockDomain.mkNamed "rd" "rd_clk" "rd_rst"
+  buildModule modName do
+    setDomain wrDom
+    addDomain rdDom
+
+    -- Write Clock Domain (`wr_clk` / `wr_rst`)
+    let wrValid ← inputBit "wr_valid"
+    let wrData  ← inputBV  "wr_data" dataW
+    let mem     ← regVec "mem" 4 (.bv dataW)
+    let wBin    ← reg (ty := .bv 3) "wptr_bin"  0#3
+    let wGray   ← reg (ty := .bv 3) "wptr_gray" 0#3
+    let rGrayS1 ← cdcSyncReg (ty := .bv 3) "rptr_gray_s1" 0#3
+    let rGrayS2 ← cdcSyncReg (ty := .bv 3) "rptr_gray_s2" 0#3
+
+    let fullMask : HExpr (.bv 3) := .litBV 0b110#3
+    let wrFull  ← wire "wr_full"    (wGray.val === (rGrayS2.val ^^^ fullMask))
+    let wrReady ← wire "wr_ready_w" (~~~wrFull)
+    let wrFire  ← wire "wr_fire"    (wrValid &&& wrReady)
+    let wBinNext  ← wire "wbin_next"  (wBin.val + .litBV 1#3)
+    let wGrayNext ← wire "wgray_next" (binToGray3 wBinNext)
+
+    whenRule "rule_wr_push" wrFire do
+      assignElem (by omega) mem (HExpr.bvSlice wBin.val 0 2) wrData
+      assign wBin  wBinNext
+      assign wGray wGrayNext
+
+    output "wr_ready" wrReady
+
+    -- Read Clock Domain (`rd_clk` / `rd_rst`)
+    let (rGrayVal, rBinVal) ← inDomain rdDom do
+      let rdReady ← inputBit "rd_ready"
+      let rBin    ← reg (ty := .bv 3) "rptr_bin"  0#3
+      let rGray   ← reg (ty := .bv 3) "rptr_gray" 0#3
+      let wGrayS1 ← cdcSyncReg (ty := .bv 3) "wptr_gray_s1" 0#3
+      let wGrayS2 ← cdcSyncReg (ty := .bv 3) "wptr_gray_s2" 0#3
+      let rdDataR ← cdcSyncReg (ty := .bv dataW) "rd_data_r" (BitVec.ofNat dataW 0)
+
+      let rdEmpty  ← wire "rd_empty"   (rGray.val === wGrayS2.val)
+      let rdValid  ← wire "rd_valid_w" (~~~rdEmpty)
+      let rdFire   ← wire "rd_fire"    (rdValid &&& rdReady)
+      let rBinNext  ← wire "rbin_next"  (rBin.val + .litBV 1#3)
+      let rGrayNext ← wire "rgray_next" (binToGray3 rBinNext)
+
+      whenRule "rule_rd_pop" rdFire do
+        assign rBin  rBinNext
+        assign rGray rGrayNext
+
+      -- Explicit CDC synchronizer rule (`wr` -> `rd` domain into `cdcSyncReg`s only!)
+      cdcSyncRule "rule_cdc_wr_to_rd" do
+        assign wGrayS1 wGray.val
+        assign wGrayS2 wGrayS1.val
+        assign rdDataR (mem.idx (by omega) (HExpr.bvSlice rBin.val 0 2))
+
+      output "rd_valid" rdValid
+      output "rd_data"  rdDataR.val
+      return (rGray.val, rBin.val)
+
+    let _ := rBinVal
+    -- Explicit CDC synchronizer rule (`rd` -> `wr` domain into `cdcSyncReg`s only!)
+    cdcSyncRule "rule_cdc_rd_to_wr" do
+      assign rGrayS1 rGrayVal
+      assign rGrayS2 rGrayS1.val
+
+def asyncFIFO4DualClkDesign : HDesign :=
+  { top := "AsyncFIFO4DualClk", modules := [asyncFIFO4DualClk "AsyncFIFO4DualClk" 32] }
+
 end LambdaHDL.Protocols.AsyncFIFO

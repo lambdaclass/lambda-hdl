@@ -255,4 +255,57 @@ def autoPipelineModule (targetDepth : Nat) (m : HModule) : HModule × Nat := Id.
       outputs := newOuts }
   (m', maxStage)
 
+/-- **Stallable / Backpressured Elastic AutoPipeline (`autoPipelineElastic`)**:
+    Upgrades `autoPipelineModule` with full `ReadyValid` elastic backpressure control:
+    - Adds `in_valid` / `out_ready` input ports and `in_ready` / `out_valid` output ports.
+    - Inserts a stage-matched valid shift chain (`_ap_v1` .. `_ap_v{maxStage}`).
+    - Global elastic stall enable `pipeEn = !out_valid || out_ready` (zero-bubble streaming!).
+    - Every data & valid pipeline register updates ONLY when `pipeEn = true`, freezing the
+      entire pipeline bit-for-bit on downstream backpressure! -/
+def autoPipelineElastic (targetDepth : Nat) (m : HModule) : HModule × Nat :=
+  let (piped, lat) := autoPipelineModule targetDepth m
+  if lat == 0 then
+    let m0 : HModule :=
+      { m with
+        name    := s!"{m.name}_ElasticPipe0"
+        inputs  := m.inputs ++ [{ name := "in_valid", ty := .bit }, { name := "out_ready", ty := .bit }]
+        outputs := m.outputs ++ [
+          { name := "in_ready",  ty := .bit, expr := .ref .bit "out_ready" },
+          { name := "out_valid", ty := .bit, expr := .ref .bit "in_valid" }
+        ] }
+    (m0, 0)
+  else
+    let validRegs : List RegDecl :=
+      (List.range lat).map fun k => { name := s!"_ap_v{k + 1}", ty := .bit, init := false }
+    let validUpds : List RegUpdate :=
+      (List.range lat).map fun k =>
+        let src := if k == 0 then "in_valid" else s!"_ap_v{k}"
+        .setReg s!"_ap_v{k + 1}" .bit (.ref .bit src)
+    let outValidName := s!"_ap_v{lat}"
+    let pipeEnWire : WireDecl := {
+      name := "_ap_pipe_en"
+      ty   := .bit
+      expr := .bOr (.bNot (.ref .bit outValidName)) (.ref .bit "out_ready")
+    }
+    let pipeEnRef : HExpr .bit := .ref .bit "_ap_pipe_en"
+    -- Gate the auto-pipeline advance rule with `_ap_pipe_en` and include valid shift chain!
+    let newRules : List HRule := piped.rules.map fun r =>
+      if r.name == "rule_autopipe_advance" then
+        { name    := "rule_autopipe_elastic_advance"
+          guard   := pipeEnRef
+          updates := r.updates ++ validUpds }
+      else r
+    let mElastic : HModule :=
+      { piped with
+        name    := s!"{m.name}_ElasticPipe{lat}"
+        inputs  := piped.inputs ++ [{ name := "in_valid", ty := .bit }, { name := "out_ready", ty := .bit }]
+        wires   := piped.wires ++ [pipeEnWire]
+        regs    := piped.regs ++ validRegs
+        rules   := newRules
+        outputs := piped.outputs ++ [
+          { name := "in_ready",  ty := .bit, expr := pipeEnRef },
+          { name := "out_valid", ty := .bit, expr := .ref .bit outValidName }
+        ] }
+    (mElastic, lat)
+
 end LambdaHDL.AutoPipeline

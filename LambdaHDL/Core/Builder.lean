@@ -121,16 +121,18 @@ structure RVOut (ty : HType) where
 
 /-- Builder state accumulated inside `ModuleM`. -/
 structure BuildState where
-  domain  : ClockDomain       := ClockDomain.default
-  inputs  : Array PortDecl    := #[]
-  outputs : Array OutAssign   := #[]
-  wires   : Array WireDecl    := #[]
-  regs    : Array RegDecl     := #[]
-  mems    : Array MemDecl     := #[]
-  submods : Array SubModInst  := #[]
-  rules   : Array HRule       := #[]
-  asserts : Array HAssert     := #[]
-  assumes : Array HAssume     := #[]
+  domain       : ClockDomain       := ClockDomain.default
+  extraDomains : Array ClockDomain := #[]
+  curDomain    : String            := "sys"
+  inputs       : Array PortDecl    := #[]
+  outputs      : Array OutAssign   := #[]
+  wires        : Array WireDecl    := #[]
+  regs         : Array RegDecl     := #[]
+  mems         : Array MemDecl     := #[]
+  submods      : Array SubModInst  := #[]
+  rules        : Array HRule       := #[]
+  asserts      : Array HAssert     := #[]
+  assumes      : Array HAssume     := #[]
 
 abbrev ModuleM := StateM BuildState
 
@@ -152,13 +154,27 @@ def assignVec {n : Nat} {el : HType} (r : VecRegRef n el) (v : HExpr (.vec n el)
 
 scoped infix:40 " <== " => assign
 
-/-- Set the clock domain of the module being built. -/
+/-- Set the primary clock domain of the module being built. -/
 def setDomain (dom : ClockDomain) : ModuleM Unit :=
-  modify fun s => { s with domain := dom }
+  modify fun s => { s with domain := dom, curDomain := dom.name }
+
+/-- Register an additional clock domain on a multi-clock CDC module. -/
+def addDomain (dom : ClockDomain) : ModuleM Unit :=
+  modify fun s => { s with extraDomains := s.extraDomains.push dom }
+
+/-- Execute a `ModuleM` block inside a specific clock domain `dom`, tagging every declared
+    input, wire, register, memory, rule, and output with `dom.name` for static CDC checking! -/
+def inDomain {α : Type} (dom : ClockDomain) (body : ModuleM α) : ModuleM α := do
+  let prev := (← get).curDomain
+  modify fun s => { s with curDomain := dom.name }
+  let res ← body
+  modify fun s => { s with curDomain := prev }
+  return res
 
 /-- Declare a typed module input port and return its expression handle. -/
 def input (name : String) (ty : HType) : ModuleM (HExpr ty) := do
-  modify fun s => { s with inputs := s.inputs.push { name, ty } }
+  let dom := (← get).curDomain
+  modify fun s => { s with inputs := s.inputs.push { name, ty, domain := dom } }
   return .ref ty name
 
 /-- Declare a `bit` input port. -/
@@ -169,18 +185,28 @@ def inputBV (name : String) (w : Nat) : ModuleM (HExpr (.bv w)) := input name (.
 
 /-- Declare a named combinational wire and return its expression handle. -/
 def wire {ty : HType} (name : String) (expr : HExpr ty) : ModuleM (HExpr ty) := do
-  modify fun s => { s with wires := s.wires.push { name, ty, expr } }
+  let dom := (← get).curDomain
+  modify fun s => { s with wires := s.wires.push { name, ty, expr, domain := dom } }
   return .ref ty name
 
 /-- Declare a typed register with initial reset value and return a `RegRef`. -/
 def reg {ty : HType} (name : String) (init : ty.denote := ty.zero) : ModuleM (RegRef ty) := do
-  modify fun s => { s with regs := s.regs.push { name, ty, init } }
+  let dom := (← get).curDomain
+  modify fun s => { s with regs := s.regs.push { name, ty, init, domain := dom } }
+  return { name }
+
+/-- Declare an explicit CDC synchronizer capture register (`cdcSync := true`, emits
+    `ASYNC_REG` attribute & `.sdc`/`.xdc` false-path constraints). -/
+def cdcSyncReg {ty : HType} (name : String) (init : ty.denote := ty.zero) : ModuleM (RegRef ty) := do
+  let dom := (← get).curDomain
+  modify fun s => { s with regs := s.regs.push { name, ty, init, domain := dom, cdcSync := true } }
   return { name }
 
 /-- Declare a `Vec n el` register array and return a `VecRegRef`. -/
 def regVec (name : String) (n : Nat) (el : HType)
     (init : (HType.vec n el).denote := (HType.vec n el).zero) : ModuleM (VecRegRef n el) := do
-  modify fun s => { s with regs := s.regs.push { name, ty := .vec n el, init } }
+  let dom := (← get).curDomain
+  modify fun s => { s with regs := s.regs.push { name, ty := .vec n el, init, domain := dom } }
   return { name }
 
 /-- Declare an explicit 1-cycle synchronous Block RAM (`MemKind.syncBRAM`) with optional `rEn`.
@@ -189,8 +215,50 @@ def memBRAM (name : String) (addrWidth dataWidth : Nat)
     (rAddr : HExpr (.bv addrWidth))
     (wEn : HExpr .bit) (wAddr : HExpr (.bv addrWidth)) (wData : HExpr (.bv dataWidth))
     (rEn : HExpr .bit := .litBit true) : ModuleM (HExpr (.bv dataWidth)) := do
+  let dom := (← get).curDomain
   modify fun s => { s with mems := s.mems.push {
-    name, kind := .syncBRAM, addrWidth, dataWidth, rAddr, rEn, wEn, wAddr, wData } }
+    name, kind := .syncBRAM, addrWidth, dataWidth, rAddr, rEn, wEn, wAddr, wData, domain := dom } }
+  return .ref (.bv dataWidth) (name ++ "_rdata")
+
+/-- Declare an explicit 2-Read / 1-Write Synchronous Block RAM (`2R1W` / `syncTDP`).
+    Returns `(rdata0, rdata1)` handles (`name ++ "_rdata"` and `name ++ "_r1_rdata"`). -/
+def memBRAM2R1W (name : String) (addrWidth dataWidth : Nat)
+    (rAddr0 rAddr1 : HExpr (.bv addrWidth))
+    (wEn : HExpr .bit) (wAddr : HExpr (.bv addrWidth)) (wData : HExpr (.bv dataWidth))
+    (rEn0 : HExpr .bit := .litBit true) (rEn1 : HExpr .bit := .litBit true) :
+    ModuleM (HExpr (.bv dataWidth) × HExpr (.bv dataWidth)) := do
+  let dom := (← get).curDomain
+  modify fun s => { s with mems := s.mems.push {
+    name, kind := .syncBRAM, addrWidth, dataWidth, rAddr := rAddr0, rEn := rEn0,
+    wEn, wAddr, wData,
+    extraReads := [{ suffix := "r1", rAddr := rAddr1, rEn := rEn1 }],
+    domain := dom } }
+  return (.ref (.bv dataWidth) (name ++ "_rdata"), .ref (.bv dataWidth) (name ++ "_r1_rdata"))
+
+/-- Declare a byte-masked synchronous Block RAM with per-byte write strobes (`wStrb`). -/
+def memBRAMByteMasked (name : String) (addrWidth dataWidth : Nat)
+    (rAddr : HExpr (.bv addrWidth))
+    (wEn : HExpr .bit) (wAddr : HExpr (.bv addrWidth)) (wData : HExpr (.bv dataWidth))
+    (wStrb : HExpr (.bv (max (dataWidth / 8) 1)))
+    (rEn : HExpr .bit := .litBit true) : ModuleM (HExpr (.bv dataWidth)) := do
+  let dom := (← get).curDomain
+  modify fun s => { s with mems := s.mems.push {
+    name, kind := .syncBRAM, addrWidth, dataWidth, rAddr, rEn, wEn, wAddr, wData,
+    wStrb := some wStrb, domain := dom } }
+  return .ref (.bv dataWidth) (name ++ "_rdata")
+
+/-- Declare a pre-initialized Read-Only Memory (`ROM`) backed by `initData` (sync or comb). -/
+def memROM (name : String) (addrWidth dataWidth : Nat)
+    (initData : Array Nat) (rAddr : HExpr (.bv addrWidth))
+    (sync : Bool := true) (rEn : HExpr .bit := .litBit true) :
+    ModuleM (HExpr (.bv dataWidth)) := do
+  let dom := (← get).curDomain
+  modify fun s => { s with mems := s.mems.push {
+    name, kind := if sync then .syncBRAM else .combLUT, addrWidth, dataWidth,
+    rAddr, rEn, wEn := .litBit false,
+    wAddr := .litBV (BitVec.ofNat addrWidth 0),
+    wData := .litBV (BitVec.ofNat dataWidth 0),
+    initData, domain := dom } }
   return .ref (.bv dataWidth) (name ++ "_rdata")
 
 /-- Declare an explicit 0-cycle combinational distributed LUTRAM (`MemKind.combLUT`).
@@ -199,14 +267,24 @@ def memLUT (name : String) (addrWidth dataWidth : Nat)
     (rAddr : HExpr (.bv addrWidth))
     (wEn : HExpr .bit) (wAddr : HExpr (.bv addrWidth)) (wData : HExpr (.bv dataWidth)) :
     ModuleM (HExpr (.bv dataWidth)) := do
+  let dom := (← get).curDomain
   modify fun s => { s with mems := s.mems.push {
-    name, kind := .combLUT, addrWidth, dataWidth, rAddr, rEn := .litBit true, wEn, wAddr, wData } }
+    name, kind := .combLUT, addrWidth, dataWidth, rAddr, rEn := .litBit true, wEn, wAddr, wData, domain := dom } }
   return .ref (.bv dataWidth) (name ++ "_rdata")
 
 /-- Add a Guarded Atomic Rule using the `RuleM` builder (`whenRule "name" guard do r <== ...`). -/
 def whenRule (name : String) (guard : HExpr .bit) (body : RuleM Unit) : ModuleM Unit := do
   let (_, upds) := body.run #[]
-  modify fun s => { s with rules := s.rules.push { name, guard, updates := upds.toList } }
+  let dom := (← get).curDomain
+  modify fun s => { s with rules := s.rules.push { name, guard, updates := upds.toList, domain := dom } }
+
+/-- Add an explicit CDC synchronizer rule (`cdcAllowed := true`) in the current clock domain;
+    `Check.checkCDC` enforces that every target register of this rule is a `cdcSyncReg`! -/
+def cdcSyncRule (name : String) (body : RuleM Unit) : ModuleM Unit := do
+  let (_, upds) := body.run #[]
+  let dom := (← get).curDomain
+  modify fun s => { s with rules := s.rules.push {
+    name, guard := .litBit true, updates := upds.toList, domain := dom, cdcAllowed := true } }
 
 /-- Add an unconditional rule (`always`). -/
 def alwaysRule (name : String) (body : RuleM Unit) : ModuleM Unit :=
@@ -220,17 +298,20 @@ def submod (instName : String) (child : HModule) (inWires : List SubInputWire) :
   return { instName, outPorts }
 
 /-- Declare a typed module output port. -/
-def output {ty : HType} (name : String) (expr : HExpr ty) : ModuleM Unit :=
-  modify fun s => { s with outputs := s.outputs.push { name, ty, expr } }
+def output {ty : HType} (name : String) (expr : HExpr ty) : ModuleM Unit := do
+  let dom := (← get).curDomain
+  modify fun s => { s with outputs := s.outputs.push { name, ty, expr, domain := dom } }
 
 /-- Declare a typed module input port and return a named `Sig ty` handle (coerces to `HExpr ty`). -/
 def inputSig (name : String) (ty : HType) : ModuleM (Sig ty) := do
-  modify fun s => { s with inputs := s.inputs.push { name, ty } }
+  let dom := (← get).curDomain
+  modify fun s => { s with inputs := s.inputs.push { name, ty, domain := dom } }
   return { name }
 
 /-- Declare a named combinational wire and return a named `Sig ty` handle (coerces to `HExpr ty`). -/
 def wireSig {ty : HType} (name : String) (expr : HExpr ty) : ModuleM (Sig ty) := do
-  modify fun s => { s with wires := s.wires.push { name, ty, expr } }
+  let dom := (← get).curDomain
+  modify fun s => { s with wires := s.wires.push { name, ty, expr, domain := dom } }
   return { name }
 
 /-- Instantiate a child `HModule` hierarchically and return a compile-time-checked `TypedSubMod child`. -/
@@ -279,16 +360,17 @@ def RVOut.fire {ty : HType} (rv : RVOut ty) (validExpr : HExpr .bit) : HExpr .bi
 /-- Finalize a `ModuleM` program into a pure `HModule`. -/
 def buildModule (name : String) (prog : ModuleM Unit) : HModule :=
   let (_, st) := prog.run {}
-  { name    := name
-    domain  := st.domain
-    inputs  := st.inputs.toList
-    outputs := st.outputs.toList
-    wires   := st.wires.toList
-    regs    := st.regs.toList
-    mems    := st.mems.toList
-    submods := st.submods.toList
-    rules   := st.rules.toList
-    asserts := st.asserts.toList
-    assumes := st.assumes.toList }
+  { name         := name
+    domain       := st.domain
+    extraDomains := st.extraDomains.toList
+    inputs       := st.inputs.toList
+    outputs      := st.outputs.toList
+    wires        := st.wires.toList
+    regs         := st.regs.toList
+    mems         := st.mems.toList
+    submods      := st.submods.toList
+    rules        := st.rules.toList
+    asserts      := st.asserts.toList
+    assumes      := st.assumes.toList }
 
 end LambdaHDL.Builder

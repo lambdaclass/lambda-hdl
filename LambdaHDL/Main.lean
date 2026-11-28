@@ -36,6 +36,21 @@ private def rrArbiter4Design : HDesign :=
 private def cdcSync2FFDesign : HDesign :=
   { top := "CDCSync2FF", modules := [cdcSync2FF "CDCSync2FF" 8] }
 
+private def combMACChainMod : HModule :=
+  LambdaHDL.Builder.buildModule "CombMACChain" do
+    let a ← LambdaHDL.Builder.inputBV "a" 32
+    let b ← LambdaHDL.Builder.inputBV "b" 32
+    let c ← LambdaHDL.Builder.inputBV "c" 32
+    let p1 ← LambdaHDL.Builder.wire "p1" (a * b)
+    let s1 ← LambdaHDL.Builder.wire "s1" (p1 + c)
+    let p2 ← LambdaHDL.Builder.wire "p2" (s1 * c)
+    let s2 ← LambdaHDL.Builder.wire "s2" (p2 + a)
+    LambdaHDL.Builder.output "out" s2
+
+private def elasticPipeDesign : HDesign :=
+  let (m, _) := LambdaHDL.AutoPipeline.autoPipelineElastic 10 combMACChainMod
+  { top := m.name, modules := [m] }
+
 /-- Generate golden reference C++ header + VCD inputs. -/
 private def buildGoldenAndVCD : String × List HEnv :=
   -- 1. PipelinedMAC4 test sequence
@@ -182,8 +197,86 @@ private def buildGoldenAndVCD : String × List HEnv :=
     let gi := (o.lookup (.bv 2) "grant_id").toNat
     s!"  \{{req.toNat}u, {if en then 1 else 0}, {gv}, {gi}u},"
 
+  -- 7. Sync2R1W256 test sequence (2 independent simultaneous read ports + 1 write port)
+  let tdpInputsRaw : List (UInt32 × UInt32 × Bool × UInt32 × UInt32) := [
+    (0,  0,  true,  5,  0xCAFE0005),
+    (0,  0,  true,  17, 0xBEEF0017),
+    (5,  17, true,  99, 0x12345678),
+    (17, 99, false, 0,  0),
+    (99, 5,  false, 0,  0),
+    (0,  0,  false, 0,  0)
+  ]
+  let tdpEnvs := tdpInputsRaw.map fun (ra0, ra1, we, wa, wd) =>
+    HEnv.empty
+      |>.setBV (w := 8) "r_addr0" (BitVec.ofNat 8 ra0.toNat)
+      |>.setBV (w := 8) "r_addr1" (BitVec.ofNat 8 ra1.toNat)
+      |>.setBit "w_en" we
+      |>.setBV (w := 8) "w_addr" (BitVec.ofNat 8 wa.toNat)
+      |>.setBV (w := 32) "w_data" (BitVec.ofNat 32 wd.toNat)
+  let tdpOuts := runDesign sync2R1W256Design tdpEnvs
+  let tdpLines := (tdpInputsRaw.zip tdpOuts).map fun ((ra0, ra1, we, wa, wd), o) =>
+    let d0 := (o.lookup (.bv 32) "r_data0").toNat
+    let d1 := (o.lookup (.bv 32) "r_data1").toNat
+    s!"  \{{ra0.toNat}u, {ra1.toNat}u, {if we then 1 else 0}, {wa.toNat}u, {wd.toNat}u, {d0}u, {d1}u},"
+
+  -- 8. ByteMaskBRAM256 test sequence (per-byte write strobes, no same-cycle R/W collision!)
+  let bmInputsRaw : List (UInt32 × Bool × UInt32 × UInt32 × UInt32) := [
+    (0, true,  3, 0x11223344, 0b1111), -- write all 4 bytes to addr 3
+    (3, false, 0, 0,          0b0000), -- read addr 3 -> 0x11223344 next cycle
+    (0, true,  3, 0xAA00BB00, 0b1010), -- overwrite bytes 3 and 1 -> 0xAA22BB44
+    (3, false, 0, 0,          0b0000), -- read addr 3 -> 0xAA22BB44 next cycle
+    (0, true,  3, 0x00CC00DD, 0b0101), -- overwrite bytes 2 and 0 -> 0xAACCBBDD
+    (3, false, 0, 0,          0b0000), -- read addr 3 -> 0xAACCBBDD next cycle
+    (3, false, 0, 0,          0b0000)  -- confirm 0xAACCBBDD
+  ]
+  let bmEnvs := bmInputsRaw.map fun (ra, we, wa, wd, ws) =>
+    HEnv.empty
+      |>.setBV (w := 8) "r_addr" (BitVec.ofNat 8 ra.toNat)
+      |>.setBit "w_en" we
+      |>.setBV (w := 8) "w_addr" (BitVec.ofNat 8 wa.toNat)
+      |>.setBV (w := 32) "w_data" (BitVec.ofNat 32 wd.toNat)
+      |>.setBV (w := 4) "w_strb" (BitVec.ofNat 4 ws.toNat)
+  let bmOuts := runDesign byteMaskBRAM256Design bmEnvs
+  let bmLines := (bmInputsRaw.zip bmOuts).map fun ((ra, we, wa, wd, ws), o) =>
+    let rd := (o.lookup (.bv 32) "r_data").toNat
+    s!"  \{{ra.toNat}u, {if we then 1 else 0}, {wa.toNat}u, {wd.toNat}u, {ws.toNat}u, {rd}u},"
+
+  -- 9. LookupROM64 test sequence (pre-initialized synchronous ROM)
+  let romInputsRaw : List UInt32 := [0, 1, 7, 15, 63, 42, 0]
+  let romEnvs := romInputsRaw.map fun ra =>
+    HEnv.empty |>.setBV (w := 6) "r_addr" (BitVec.ofNat 6 ra.toNat)
+  let romOuts := runDesign lookupROM64Design romEnvs
+  let romLines := (romInputsRaw.zip romOuts).map fun (ra, o) =>
+    let rd := (o.lookup (.bv 32) "r_data").toNat
+    s!"  \{{ra.toNat}u, {rd}u},"
+
+  -- 10. CombMACChain_ElasticPipe2 test sequence (backpressure stalls!)
+  let epInputsRaw : List (UInt32 × UInt32 × UInt32 × Bool × Bool) := [
+    (2, 3, 4, true,  true),  -- accept T0
+    (5, 6, 7, true,  true),  -- accept T1
+    (8, 9, 1, true,  false), -- T0 arrives at out_valid=1, STALLED (out_ready=0)!
+    (8, 9, 1, true,  false), -- still stalled! must hold T0 bit-exact!
+    (8, 9, 1, true,  true),  -- drain T0, accept T2
+    (3, 3, 3, false, true),  -- drain T1
+    (0, 0, 0, false, true),  -- drain T2
+    (0, 0, 0, false, true)   -- empty
+  ]
+  let epEnvs := epInputsRaw.map fun (a, b, c, iv, orr) =>
+    HEnv.empty
+      |>.setBV (w := 32) "a" (BitVec.ofNat 32 a.toNat)
+      |>.setBV (w := 32) "b" (BitVec.ofNat 32 b.toNat)
+      |>.setBV (w := 32) "c" (BitVec.ofNat 32 c.toNat)
+      |>.setBit "in_valid" iv
+      |>.setBit "out_ready" orr
+  let epOuts := runDesign elasticPipeDesign epEnvs
+  let epLines := (epInputsRaw.zip epOuts).map fun ((a, b, c, iv, orr), o) =>
+    let outVal := (o.lookup (.bv 32) "out").toNat
+    let ir := if o.lookup .bit "in_ready" then 1 else 0
+    let ov := if o.lookup .bit "out_valid" then 1 else 0
+    s!"  \{{a.toNat}u, {b.toNat}u, {c.toNat}u, {if iv then 1 else 0}, {if orr then 1 else 0}, {ir}, {ov}, {outVal}u},"
+
   let hdr := String.intercalate "\n" [
-    "// Auto-generated by LambdaHDL v0.2 (`lambda-hdl-gen`) from Lean's exact executable semantics.",
+    "// Auto-generated by LambdaHDL v0.13 (`lambda-hdl-gen`) from Lean's exact executable semantics.",
     "#pragma once",
     "#include <cstdint>",
     "",
@@ -216,6 +309,26 @@ private def buildGoldenAndVCD : String × List HEnv :=
     "static const ArbVec kArbVectors[] = {",
     String.intercalate "\n" arbLines,
     "};",
+    "",
+    "struct TDPVec { uint8_t r_addr0, r_addr1, w_en, w_addr; uint32_t w_data, exp_r_data0, exp_r_data1; };",
+    "static const TDPVec kTDPVectors[] = {",
+    String.intercalate "\n" tdpLines,
+    "};",
+    "",
+    "struct BMVec { uint8_t r_addr, w_en, w_addr; uint32_t w_data; uint8_t w_strb; uint32_t exp_r_data; };",
+    "static const BMVec kBMVectors[] = {",
+    String.intercalate "\n" bmLines,
+    "};",
+    "",
+    "struct ROMVec { uint8_t r_addr; uint32_t exp_r_data; };",
+    "static const ROMVec kROMVectors[] = {",
+    String.intercalate "\n" romLines,
+    "};",
+    "",
+    "struct ElasticPipeVec { uint32_t a, b, c; uint8_t in_valid, out_ready, exp_in_ready, exp_out_valid; uint32_t exp_out; };",
+    "static const ElasticPipeVec kElasticPipeVectors[] = {",
+    String.intercalate "\n" epLines,
+    "};",
     ""
   ]
   (hdr, fifoEnvs)
@@ -231,7 +344,11 @@ def main : IO Unit := do
     dualCoreTopDesign,
     skidBuffer32Design,
     rrArbiter4Design,
-    cdcSync2FFDesign
+    cdcSync2FFDesign,
+    sync2R1W256Design,
+    byteMaskBRAM256Design,
+    lookupROM64Design,
+    elasticPipeDesign
   ]
 
   for d in designs do
@@ -260,29 +377,39 @@ def main : IO Unit := do
   let mux4Mod := LambdaHDL.Protocols.AXI4Mux4.axi4Mux4 "AXI4Mux4"
   let burstMod := LambdaHDL.Protocols.AXI4Burst.axi4BurstDMA "AXI4BurstDMA"
   let afifoMod := LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4 "AsyncFIFO4" 32
-  -- Exercise Timing-Driven AutoPipeline on a 3-stage chained combinational MAC cone!
-  let combChainMod : HModule :=
-    LambdaHDL.Builder.buildModule "CombMACChain" do
-      let a ← LambdaHDL.Builder.inputBV "a" 32
-      let b ← LambdaHDL.Builder.inputBV "b" 32
-      let c ← LambdaHDL.Builder.inputBV "c" 32
-      let p1 ← LambdaHDL.Builder.wire "p1" (a * b)
-      let s1 ← LambdaHDL.Builder.wire "s1" (p1 + c)
-      let p2 ← LambdaHDL.Builder.wire "p2" (s1 * c)
-      let s2 ← LambdaHDL.Builder.wire "s2" (p2 + a)
-      LambdaHDL.Builder.output "out" s2
-  let (autoPipedMod, apLat) := LambdaHDL.AutoPipeline.autoPipelineModule 10 combChainMod
+  -- Exercise Timing-Driven AutoPipeline (both free-running and elastic backpressured!)
+  let (autoPipedMod, apLat) := LambdaHDL.AutoPipeline.autoPipelineModule 10 combMACChainMod
   let autoPipedDesign : HDesign := { top := autoPipedMod.name, modules := [autoPipedMod] }
   let autoSchedFifo := LambdaHDL.AutoSchedule.autoScheduleModule guardedFIFO4
   match LambdaHDL.Check.checkModule autoSchedFifo with
   | .error err => throw <| IO.userError s!"[lambda-hdl-gen] AutoSchedule check failed: {err}"
   | .ok () => pure ()
 
+  -- v0.13: True Dual-Clock AsyncFIFO + SDC/XDC Timing Constraints + Negative Static CDC Violation Rejection!
+  let dualClkFifo := LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4DualClk "AsyncFIFO4DualClk" 32
+  IO.FS.writeFile (outDir / "AsyncFIFO4DualClk.sdc") (LambdaHDL.Backend.Verilog.emitSDCConstraints dualClkFifo "10.0")
+  IO.FS.writeFile (outDir / "AsyncFIFO4DualClk.xdc") (LambdaHDL.Backend.Verilog.emitXDCConstraints dualClkFifo "10.0")
+  let buggyCDCCross : HModule :=
+    let wrDom := ClockDomain.mkNamed "wr" "wr_clk" "wr_rst"
+    let rdDom := ClockDomain.mkNamed "rd" "rd_clk" "rd_rst"
+    LambdaHDL.Builder.buildModule "BuggyCDCCross" do
+      LambdaHDL.Builder.setDomain wrDom
+      LambdaHDL.Builder.addDomain rdDom
+      let wrIn ← LambdaHDL.Builder.inputBV "wr_in" 8
+      LambdaHDL.Builder.inDomain rdDom do
+        -- Illegal raw combinational cross-domain read from wr_clk into rd_clk!
+        let badW ← LambdaHDL.Builder.wire "bad_cross" (wrIn + .litBV 1#8)
+        LambdaHDL.Builder.output "rd_out" badW
+  match LambdaHDL.Check.checkModule buggyCDCCross with
+  | .ok () => throw <| IO.userError "[lambda-hdl-gen] Static CDC checker FAILED to reject illegal cross-domain wire!"
+  | .error err => IO.println s!"[lambda-hdl-gen] [CDC NEG PASS] Rejected illegal CDC crossing: {err}"
+
   for d in [LambdaHDL.Protocols.AXI4.splitToAXI4BridgeDesign,
             LambdaHDL.Protocols.AXI4Lite.gpuAXI4LiteCSRDesign,
             LambdaHDL.Protocols.AXI4Mux4.axi4Mux4Design,
             LambdaHDL.Protocols.AXI4Burst.axi4BurstDMADesign,
             LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4Design,
+            LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4DualClkDesign,
             autoPipedDesign] do
     match LambdaHDL.Check.checkDesign d with
     | .error err =>

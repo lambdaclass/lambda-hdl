@@ -8,6 +8,10 @@
 #include "../gen/Sim_DualCoreTop.hpp"
 #include "../gen/Sim_SkidBuffer32.hpp"
 #include "../gen/Sim_RRArbiter4.hpp"
+#include "../gen/Sim_Sync2R1W256.hpp"
+#include "../gen/Sim_ByteMaskBRAM256.hpp"
+#include "../gen/Sim_LookupROM64.hpp"
+#include "../gen/Sim_CombMACChain_ElasticPipe2.hpp"
 #include "../gen/golden_vectors.h"
 
 static int test_mac() {
@@ -127,6 +131,84 @@ static int test_arb() {
   return 0;
 }
 
+static int test_tdp() {
+  Sim_Sync2R1W256 dut;
+  dut.reset();
+  int n = sizeof(kTDPVectors) / sizeof(kTDPVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kTDPVectors[i];
+    dut.r_addr0 = v.r_addr0; dut.r_addr1 = v.r_addr1;
+    dut.w_en = v.w_en; dut.w_addr = v.w_addr; dut.w_data = v.w_data;
+    dut.eval();
+    if (dut.r_data0 != v.exp_r_data0 || dut.r_data1 != v.exp_r_data1) {
+      std::printf("[FAIL] CppSim Sync2R1W256 cyc %d\n", i);
+      return 1;
+    }
+    dut.tick();
+  }
+  std::printf("[PASS] CppSim Sync2R1W256   : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
+static int test_bmram() {
+  Sim_ByteMaskBRAM256 dut;
+  dut.reset();
+  int n = sizeof(kBMVectors) / sizeof(kBMVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kBMVectors[i];
+    dut.r_addr = v.r_addr; dut.w_en = v.w_en; dut.w_addr = v.w_addr;
+    dut.w_data = v.w_data; dut.w_strb = v.w_strb;
+    dut.eval();
+    if (dut.r_data != v.exp_r_data) {
+      std::printf("[FAIL] CppSim ByteMaskBRAM256 cyc %d: got 0x%llx exp 0x%x\n", i, (unsigned long long)dut.r_data, v.exp_r_data);
+      return 1;
+    }
+    dut.tick();
+  }
+  std::printf("[PASS] CppSim ByteMaskBRAM  : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
+static int test_rom() {
+  Sim_LookupROM64 dut;
+  dut.reset();
+  int n = sizeof(kROMVectors) / sizeof(kROMVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kROMVectors[i];
+    dut.r_addr = v.r_addr;
+    dut.eval();
+    if (dut.r_data != v.exp_r_data) {
+      std::printf("[FAIL] CppSim LookupROM64 cyc %d: got 0x%llx exp 0x%x\n", i, (unsigned long long)dut.r_data, v.exp_r_data);
+      return 1;
+    }
+    dut.tick();
+  }
+  std::printf("[PASS] CppSim LookupROM64   : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
+static int test_elastic_pipe() {
+  Sim_CombMACChain_ElasticPipe2 dut;
+  dut.reset();
+  int n = sizeof(kElasticPipeVectors) / sizeof(kElasticPipeVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kElasticPipeVectors[i];
+    dut.a = v.a; dut.b = v.b; dut.c = v.c;
+    dut.in_valid = v.in_valid; dut.out_ready = v.out_ready;
+    dut.eval();
+    if ((uint8_t)dut.in_ready != v.exp_in_ready || (uint8_t)dut.out_valid != v.exp_out_valid ||
+        dut.out != v.exp_out) {
+      std::printf("[FAIL] CppSim ElasticPipe2 cyc %d: got (ir=%d ov=%d out=%llu) exp (ir=%u ov=%u out=%u)\n",
+                  i, dut.in_ready, dut.out_valid, (unsigned long long)dut.out,
+                  v.exp_in_ready, v.exp_out_valid, v.exp_out);
+      return 1;
+    }
+    dut.tick();
+  }
+  std::printf("[PASS] CppSim ElasticPipe2  : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
 int main() {
   int rc = 0;
   rc |= test_mac();
@@ -135,8 +217,12 @@ int main() {
   rc |= test_dual();
   rc |= test_skid();
   rc |= test_arb();
+  rc |= test_tdp();
+  rc |= test_bmram();
+  rc |= test_rom();
+  rc |= test_elastic_pipe();
   if (rc == 0) {
-    std::printf("=== ALL 6 LAMBDA-HDL NATIVE C++17 SIMULATORS PASSED BIT-FOR-BIT ===\n");
+    std::printf("=== ALL 10 LAMBDA-HDL NATIVE C++17 SIMULATORS PASSED BIT-FOR-BIT ===\n");
   }
   return rc;
 }

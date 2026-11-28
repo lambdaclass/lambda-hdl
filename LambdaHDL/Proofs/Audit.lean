@@ -39,6 +39,10 @@ import LambdaHDL
 #print axioms LambdaHDL.Proofs.autoPipe_delayChain_step
 #print axioms LambdaHDL.Proofs.autoPipe_delayChain_all_cycles
 #print axioms LambdaHDL.Proofs.autoPipe_retiming_sound
+#print axioms LambdaHDL.Proofs.autoPipeElastic_stall_holds
+#print axioms LambdaHDL.Proofs.autoPipeElastic_step
+#print axioms LambdaHDL.Proofs.autoPipeElastic_all_cycles
+#print axioms LambdaHDL.Proofs.autoPipeElastic_retiming_sound
 #print axioms LambdaHDL.StdLib.rrArb4Expr_eq_spec
 #print axioms LambdaHDL.StdLib.rrArb4_grant_is_req
 #print axioms LambdaHDL.StdLib.gray8_roundtrip

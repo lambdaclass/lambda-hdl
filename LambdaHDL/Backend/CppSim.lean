@@ -104,11 +104,13 @@ private def emitModuleStruct (m : HModule) : String := Id.run do
   -- Local wires
   for w in m.wires do
     lines := lines.push s!"  {cppType w.ty} {cppIdent w.name}\{};"
-  -- Memories
+  -- Memories (supports 2R1W `extraReads`, byte-masked `wStrb`, and `initData` ROMs!)
   for mem in m.mems do
     let depth := 2 ^ mem.addrWidth
     lines := lines.push s!"  std::vector<uint64_t> {cppIdent mem.name} = std::vector<uint64_t>({depth}, 0ULL);"
     lines := lines.push s!"  uint64_t {cppIdent (mem.name ++ "_rdata")} = 0ULL;"
+    for rp in mem.extraReads do
+      lines := lines.push s!"  uint64_t {cppIdent s!"{mem.name}_{rp.suffix}_rdata"} = 0ULL;"
   -- Submodules & their output mirrors
   for sub in m.submods do
     lines := lines.push s!"  Sim_{sub.moduleName} {cppIdent sub.instName};"
@@ -123,7 +125,14 @@ private def emitModuleStruct (m : HModule) : String := Id.run do
       lines := lines.push l
   for mem in m.mems do
     lines := lines.push s!"    std::fill({cppIdent mem.name}.begin(), {cppIdent mem.name}.end(), 0ULL);"
+    if !mem.initData.isEmpty then
+      let depth := 2 ^ mem.addrWidth
+      for i in [0:min depth mem.initData.size] do
+        let v := mem.initData.getD i 0
+        lines := lines.push s!"    {cppIdent mem.name}[{i}] = ({v}ULL & {cppMask mem.dataWidth});"
     lines := lines.push s!"    {cppIdent (mem.name ++ "_rdata")} = 0ULL;"
+    for rp in mem.extraReads do
+      lines := lines.push s!"    {cppIdent s!"{mem.name}_{rp.suffix}_rdata"} = 0ULL;"
   for sub in m.submods do
     lines := lines.push s!"    {cppIdent sub.instName}.reset();"
   lines := lines.push "    eval();"
@@ -139,6 +148,8 @@ private def emitModuleStruct (m : HModule) : String := Id.run do
     | .combLUT =>
       let depth := 2 ^ mem.addrWidth
       lines := lines.push s!"    {cppIdent (mem.name ++ "_rdata")} = {cppIdent mem.name}[({emitExpr mem.rAddr.opt}) % {depth}ULL] & {cppMask mem.dataWidth};"
+      for rp in mem.extraReads do
+        lines := lines.push s!"    {cppIdent s!"{mem.name}_{rp.suffix}_rdata"} = {cppIdent mem.name}[({emitExpr rp.rAddr.opt}) % {depth}ULL] & {cppMask mem.dataWidth};"
     | .syncBRAM => pure ()
   for sub in m.submods do
     for iw in sub.inWires do
@@ -177,7 +188,7 @@ private def emitModuleStruct (m : HModule) : String := Id.run do
         | .setVecElem rName n _ _ _ idx val =>
           lines := lines.push s!"      _next_{cppIdent rName}[({emitExpr idx.opt}) % {n}ULL] = {emitExpr val.opt};"
       lines := lines.push "    }"
-  -- Snapshot next memory updates (read-first sync latch!)
+  -- Snapshot next memory updates (read-first sync latches + byte-masked writes!)
   for mem in m.mems do
     let depth := 2 ^ mem.addrWidth
     let mn := cppIdent mem.name
@@ -186,9 +197,16 @@ private def emitModuleStruct (m : HModule) : String := Id.run do
     lines := lines.push s!"    bool _wen_{mn} = ({emitExpr mem.wEn.opt});"
     lines := lines.push s!"    uint64_t _waddr_{mn} = ({emitExpr mem.wAddr.opt}) % {depth}ULL;"
     lines := lines.push s!"    uint64_t _wdata_{mn} = ({emitExpr mem.wData.opt}) & {cppMask mem.dataWidth};"
+    if let some strbExpr := mem.wStrb then
+      lines := lines.push s!"    uint64_t _wstrb_{mn} = ({emitExpr strbExpr.opt});"
     match mem.kind with
     | .syncBRAM =>
       lines := lines.push s!"    uint64_t _next_rdata_{mn} = _ren_{mn} ? ({mn}[_raddr_{mn}] & {cppMask mem.dataWidth}) : {cppIdent (mem.name ++ "_rdata")};"
+      for rp in mem.extraReads do
+        let rpn := cppIdent s!"{mem.name}_{rp.suffix}"
+        lines := lines.push s!"    uint64_t _raddr_{rpn} = ({emitExpr rp.rAddr.opt}) % {depth}ULL;"
+        lines := lines.push s!"    bool _ren_{rpn} = ({emitExpr rp.rEn.opt});"
+        lines := lines.push s!"    uint64_t _next_rdata_{rpn} = _ren_{rpn} ? ({mn}[_raddr_{rpn}] & {cppMask mem.dataWidth}) : {cppIdent s!"{mem.name}_{rp.suffix}_rdata"};"
     | .combLUT => pure ()
   -- Tick children
   for sub in m.submods do
@@ -198,10 +216,27 @@ private def emitModuleStruct (m : HModule) : String := Id.run do
     lines := lines.push s!"    {cppIdent r.name} = _next_{cppIdent r.name};"
   for mem in m.mems do
     let mn := cppIdent mem.name
-    lines := lines.push s!"    if (_wen_{mn}) {mn}[_waddr_{mn}] = _wdata_{mn};"
+    match mem.wStrb with
+    | some _ =>
+      let nBytes := max (mem.dataWidth / 8) 1
+      lines := lines.push s!"    if (_wen_{mn}) \{"
+      lines := lines.push s!"      uint64_t _cur = {mn}[_waddr_{mn}];"
+      lines := lines.push s!"      for (int _b = 0; _b < {nBytes}; ++_b) \{"
+      lines := lines.push s!"        if ((_wstrb_{mn} >> _b) & 1ULL) \{"
+      lines := lines.push s!"          uint64_t _bm = 0xFFULL << (_b * 8);"
+      lines := lines.push s!"          _cur = (_cur & ~_bm) | (_wdata_{mn} & _bm);"
+      lines := lines.push "        }"
+      lines := lines.push "      }"
+      lines := lines.push s!"      {mn}[_waddr_{mn}] = _cur & {cppMask mem.dataWidth};"
+      lines := lines.push "    }"
+    | none =>
+      lines := lines.push s!"    if (_wen_{mn}) {mn}[_waddr_{mn}] = _wdata_{mn};"
     match mem.kind with
     | .syncBRAM =>
       lines := lines.push s!"    {cppIdent (mem.name ++ "_rdata")} = _next_rdata_{mn};"
+      for rp in mem.extraReads do
+        let rpn := cppIdent s!"{mem.name}_{rp.suffix}"
+        lines := lines.push s!"    {cppIdent s!"{mem.name}_{rp.suffix}_rdata"} = _next_rdata_{rpn};"
     | .combLUT => pure ()
   lines := lines.push "    eval();"
   lines := lines.push "  }"

@@ -177,45 +177,101 @@ private partial def emitExpr (indent : String) : {t : HType} → HExpr t → Emi
     let modIdx := emitModIdx n idxW six
     return s!"{base}[{modIdx}]"
 
-/-- Emit one `HModule` in FIRRTL 4.0 syntax (`public module` when `isTop = true`). -/
+private def concatBytesFirrtl (base : String) (nBytes : Nat) : String :=
+  match nBytes with
+  | 0 => "UInt<1>(0)"
+  | 1 => s!"{base}[0]"
+  | n + 1 =>
+    (List.range n).foldl (fun acc i => s!"cat({base}[{i + 1}], {acc})") s!"{base}[0]"
+
+private def isPureROM (mem : MemDecl) : Bool :=
+  !mem.initData.isEmpty &&
+    match mem.wEn.opt with
+    | .litBit false => true
+    | _             => false
+
+/-- Emit one `HModule` in FIRRTL 4.0 syntax (`public module` when `isTop = true`).
+    Supports both single-clock (`clock`/`reset`) and true multi-clock CDC modules (`m.allDomains`),
+    2R1W multi-port memories (`extraReads`), byte-masked writes (`wStrb`), and pre-initialized ROMs (`initData`). -/
 def emitModule (m : HModule) (isTop : Bool) : String :=
   let header := s!"  {if isTop then "public " else ""}module {m.name} :"
-  let clkPorts := #[
-    "    input clock : Clock",
-    "    input reset : UInt<1>"
-  ]
+  let clkPorts : Array String :=
+    m.allDomains.toArray.flatMap fun dom => #[
+      s!"    input {dom.clkName} : Clock",
+      s!"    input {dom.rstName} : UInt<1>"
+    ]
   let inPorts := m.inputs.toArray.map fun p => s!"    input {p.name} : {p.ty.toFirrtl}"
   let outPorts := m.outputs.toArray.map fun o => s!"    output {o.name} : {o.ty.toFirrtl}"
 
   let bodyAction : EmitM Unit := do
-    -- 1. Registers (`regreset` for scalar AND `Vec n` registers)
+    -- 1. Registers (`regreset` for scalar AND `Vec n` registers, bound to their clock domain!)
     for r in m.regs do
+      let dom := m.findDomain r.domain
       let initExpr ← emitInitVal "    " r.name r.ty r.init
-      emitStmt s!"    regreset {r.name} : {r.ty.toFirrtl}, clock, reset, {initExpr}"
+      emitStmt s!"    regreset {r.name} : {r.ty.toFirrtl}, {dom.clkName}, {dom.rstName}, {initExpr}"
 
-    -- 2. Explicit Memories (`syncBRAM` -> read-latency 1, `combLUT` -> read-latency 0)
+    -- 2. Explicit Memories (`syncBRAM`, `combLUT`, 2R1W `extraReads`, byte-masked `wStrb`, and `initData` ROMs)
     for mem in m.mems do
+      let dom := m.findDomain mem.domain
       let depth := 2 ^ mem.addrWidth
-      let rLat := match mem.kind with | .syncBRAM => 1 | .combLUT => 0
       let dw := max mem.dataWidth 1
-      emitStmt s!"    mem {mem.name} :"
-      emitStmt s!"      data-type => UInt<{dw}>"
-      emitStmt s!"      depth => {depth}"
-      emitStmt s!"      read-latency => {rLat}"
-      emitStmt s!"      write-latency => 1"
-      emitStmt s!"      reader => r"
-      emitStmt s!"      writer => w"
-      emitStmt s!"      read-under-write => undefined"
-      emitStmt s!"    wire {mem.name}_rdata : UInt<{dw}>"
-      match mem.kind, mem.rEn.opt with
-      | .syncBRAM, .litBit true =>
-        emitStmt s!"    connect {mem.name}_rdata, {mem.name}.r.data"
-      | .syncBRAM, _ =>
-        emitStmt s!"    regreset {mem.name}_rhold : UInt<{dw}>, clock, reset, UInt<{dw}>(0)"
-        emitStmt s!"    regreset {mem.name}_ren_q : UInt<1>, clock, reset, UInt<1>(0)"
-        emitStmt s!"    connect {mem.name}_rdata, mux({mem.name}_ren_q, {mem.name}.r.data, {mem.name}_rhold)"
-      | .combLUT, _ =>
-        emitStmt s!"    connect {mem.name}_rdata, {mem.name}.r.data"
+      if isPureROM mem then
+        emitStmt s!"    wire {mem.name}_rom : UInt<{dw}>[{depth}]"
+        for i in [0:depth] do
+          let v := mem.initData.getD i 0
+          emitStmt s!"    connect {mem.name}_rom[{i}], UInt<{dw}>({v % (2 ^ dw)})"
+        emitStmt s!"    wire {mem.name}_rdata : UInt<{dw}>"
+        match mem.kind with
+        | .syncBRAM =>
+          emitStmt s!"    regreset {mem.name}_rdata_r : UInt<{dw}>, {dom.clkName}, {dom.rstName}, UInt<{dw}>(0)"
+          emitStmt s!"    connect {mem.name}_rdata, {mem.name}_rdata_r"
+        | .combLUT => pure ()
+        for rp in mem.extraReads do
+          emitStmt s!"    wire {mem.name}_{rp.suffix}_rdata : UInt<{dw}>"
+          match mem.kind with
+          | .syncBRAM =>
+            emitStmt s!"    regreset {mem.name}_{rp.suffix}_rdata_r : UInt<{dw}>, {dom.clkName}, {dom.rstName}, UInt<{dw}>(0)"
+            emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {mem.name}_{rp.suffix}_rdata_r"
+          | .combLUT => pure ()
+      else
+        let rLat := match mem.kind with | .syncBRAM => 1 | .combLUT => 0
+        let byteMasked := mem.wStrb.isSome && (mem.dataWidth % 8 == 0) && (mem.dataWidth >= 8)
+        let nBytes := max (mem.dataWidth / 8) 1
+        let dataTyStr := if byteMasked then s!"UInt<8>[{nBytes}]" else s!"UInt<{dw}>"
+        emitStmt s!"    mem {mem.name} :"
+        emitStmt s!"      data-type => {dataTyStr}"
+        emitStmt s!"      depth => {depth}"
+        emitStmt s!"      read-latency => {rLat}"
+        emitStmt s!"      write-latency => 1"
+        emitStmt s!"      reader => r"
+        for rp in mem.extraReads do
+          emitStmt s!"      reader => r_{rp.suffix}"
+        emitStmt s!"      writer => w"
+        emitStmt s!"      read-under-write => undefined"
+        let rDataExpr := if byteMasked then concatBytesFirrtl s!"{mem.name}.r.data" nBytes else s!"{mem.name}.r.data"
+        emitStmt s!"    wire {mem.name}_rdata : UInt<{dw}>"
+        match mem.kind, mem.rEn.opt with
+        | .syncBRAM, .litBit true =>
+          emitStmt s!"    connect {mem.name}_rdata, {rDataExpr}"
+        | .syncBRAM, _ =>
+          emitStmt s!"    regreset {mem.name}_rhold : UInt<{dw}>, {dom.clkName}, {dom.rstName}, UInt<{dw}>(0)"
+          emitStmt s!"    regreset {mem.name}_ren_q : UInt<1>, {dom.clkName}, {dom.rstName}, UInt<1>(0)"
+          emitStmt s!"    connect {mem.name}_rdata, mux({mem.name}_ren_q, {rDataExpr}, {mem.name}_rhold)"
+        | .combLUT, _ =>
+          emitStmt s!"    connect {mem.name}_rdata, {rDataExpr}"
+        for rp in mem.extraReads do
+          let rpExpr := if byteMasked then concatBytesFirrtl s!"{mem.name}.r_{rp.suffix}.data" nBytes
+                        else s!"{mem.name}.r_{rp.suffix}.data"
+          emitStmt s!"    wire {mem.name}_{rp.suffix}_rdata : UInt<{dw}>"
+          match mem.kind, rp.rEn.opt with
+          | .syncBRAM, .litBit true =>
+            emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {rpExpr}"
+          | .syncBRAM, _ =>
+            emitStmt s!"    regreset {mem.name}_{rp.suffix}_rhold : UInt<{dw}>, {dom.clkName}, {dom.rstName}, UInt<{dw}>(0)"
+            emitStmt s!"    regreset {mem.name}_{rp.suffix}_ren_q : UInt<1>, {dom.clkName}, {dom.rstName}, UInt<1>(0)"
+            emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, mux({mem.name}_{rp.suffix}_ren_q, {rpExpr}, {mem.name}_{rp.suffix}_rhold)"
+          | .combLUT, _ =>
+            emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {rpExpr}"
 
     -- 3. Pre-declare local wires so expressions can reference them cleanly
     for w in m.wires do
@@ -224,8 +280,8 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
     -- 4. True hierarchical submodule instances (`inst`) + output bindings
     for sub in m.submods do
       emitStmt s!"    inst {sub.instName} of {sub.moduleName}"
-      emitStmt s!"    connect {sub.instName}.clock, clock"
-      emitStmt s!"    connect {sub.instName}.reset, reset"
+      emitStmt s!"    connect {sub.instName}.{m.domain.clkName}, {m.domain.clkName}"
+      emitStmt s!"    connect {sub.instName}.{m.domain.rstName}, {m.domain.rstName}"
       for op in sub.outPorts do
         emitStmt s!"    node {sub.instName}_{op.name} = {sub.instName}.{op.name}"
 
@@ -242,26 +298,82 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
 
     -- 7. Connect memory ports
     for mem in m.mems do
+      let dom := m.findDomain mem.domain
       let rAddrStr ← emitExpr "    " mem.rAddr.opt
-      let wEnStr   ← emitExpr "    " mem.wEn.opt
-      let wAddrStr ← emitExpr "    " mem.wAddr.opt
-      let wDataStr ← emitExpr "    " mem.wData.opt
-      emitStmt s!"    connect {mem.name}.r.clk, clock"
-      emitStmt s!"    connect {mem.name}.r.en, UInt<1>(1)"
-      emitStmt s!"    connect {mem.name}.r.addr, {rAddrStr}"
-      match mem.kind, mem.rEn.opt with
-      | .syncBRAM, .litBit true => pure ()
-      | .syncBRAM, rEnOpt =>
-        let rEnStr ← emitExpr "    " rEnOpt
-        emitStmt s!"    connect {mem.name}_ren_q, {rEnStr}"
-        emitStmt s!"    when {mem.name}_ren_q :"
-        emitStmt s!"      connect {mem.name}_rhold, {mem.name}.r.data"
-      | .combLUT, _ => pure ()
-      emitStmt s!"    connect {mem.name}.w.clk, clock"
-      emitStmt s!"    connect {mem.name}.w.en, {wEnStr}"
-      emitStmt s!"    connect {mem.name}.w.mask, UInt<1>(1)"
-      emitStmt s!"    connect {mem.name}.w.addr, {wAddrStr}"
-      emitStmt s!"    connect {mem.name}.w.data, {wDataStr}"
+      if isPureROM mem then
+        match mem.kind, mem.rEn.opt with
+        | .syncBRAM, .litBit true =>
+          emitStmt s!"    connect {mem.name}_rdata_r, {mem.name}_rom[{rAddrStr}]"
+        | .syncBRAM, rEnOpt =>
+          let rEnStr ← emitExpr "    " rEnOpt
+          emitStmt s!"    when {rEnStr} :"
+          emitStmt s!"      connect {mem.name}_rdata_r, {mem.name}_rom[{rAddrStr}]"
+        | .combLUT, _ =>
+          emitStmt s!"    connect {mem.name}_rdata, {mem.name}_rom[{rAddrStr}]"
+        for rp in mem.extraReads do
+          let rpAddrStr ← emitExpr "    " rp.rAddr.opt
+          match mem.kind, rp.rEn.opt with
+          | .syncBRAM, .litBit true =>
+            emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata_r, {mem.name}_rom[{rpAddrStr}]"
+          | .syncBRAM, rEnOpt =>
+            let rEnStr ← emitExpr "    " rEnOpt
+            emitStmt s!"    when {rEnStr} :"
+            emitStmt s!"      connect {mem.name}_{rp.suffix}_rdata_r, {mem.name}_rom[{rpAddrStr}]"
+          | .combLUT, _ =>
+            emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {mem.name}_rom[{rpAddrStr}]"
+      else
+        let wEnStr   ← emitExpr "    " mem.wEn.opt
+        let wAddrStr ← emitExpr "    " mem.wAddr.opt
+        let wDataStr ← emitExpr "    " mem.wData.opt
+        let byteMasked := mem.wStrb.isSome && (mem.dataWidth % 8 == 0) && (mem.dataWidth >= 8)
+        let nBytes := max (mem.dataWidth / 8) 1
+        emitStmt s!"    connect {mem.name}.r.clk, {dom.clkName}"
+        emitStmt s!"    connect {mem.name}.r.en, UInt<1>(1)"
+        emitStmt s!"    connect {mem.name}.r.addr, {rAddrStr}"
+        let rDataExpr := if byteMasked then concatBytesFirrtl s!"{mem.name}.r.data" nBytes else s!"{mem.name}.r.data"
+        match mem.kind, mem.rEn.opt with
+        | .syncBRAM, .litBit true => pure ()
+        | .syncBRAM, rEnOpt =>
+          let rEnStr ← emitExpr "    " rEnOpt
+          emitStmt s!"    connect {mem.name}_ren_q, {rEnStr}"
+          emitStmt s!"    when {mem.name}_ren_q :"
+          emitStmt s!"      connect {mem.name}_rhold, {rDataExpr}"
+        | .combLUT, _ => pure ()
+        for rp in mem.extraReads do
+          let rpAddrStr ← emitExpr "    " rp.rAddr.opt
+          let rpExpr := if byteMasked then concatBytesFirrtl s!"{mem.name}.r_{rp.suffix}.data" nBytes
+                        else s!"{mem.name}.r_{rp.suffix}.data"
+          emitStmt s!"    connect {mem.name}.r_{rp.suffix}.clk, {dom.clkName}"
+          emitStmt s!"    connect {mem.name}.r_{rp.suffix}.en, UInt<1>(1)"
+          emitStmt s!"    connect {mem.name}.r_{rp.suffix}.addr, {rpAddrStr}"
+          match mem.kind, rp.rEn.opt with
+          | .syncBRAM, .litBit true => pure ()
+          | .syncBRAM, rEnOpt =>
+            let rEnStr ← emitExpr "    " rEnOpt
+            emitStmt s!"    connect {mem.name}_{rp.suffix}_ren_q, {rEnStr}"
+            emitStmt s!"    when {mem.name}_{rp.suffix}_ren_q :"
+            emitStmt s!"      connect {mem.name}_{rp.suffix}_rhold, {rpExpr}"
+          | .combLUT, _ => pure ()
+        emitStmt s!"    connect {mem.name}.w.clk, {dom.clkName}"
+        emitStmt s!"    connect {mem.name}.w.en, {wEnStr}"
+        emitStmt s!"    connect {mem.name}.w.addr, {wAddrStr}"
+        match mem.wStrb with
+        | some strbExpr =>
+          if byteMasked then
+            let strbStr ← emitExpr "    " strbExpr.opt
+            let wdNode ← freshName s!"{mem.name}_wd"
+            let wsNode ← freshName s!"{mem.name}_ws"
+            emitStmt s!"    node {wdNode} = {wDataStr}"
+            emitStmt s!"    node {wsNode} = {strbStr}"
+            for b in [0:nBytes] do
+              emitStmt s!"    connect {mem.name}.w.mask[{b}], bits({wsNode}, {b}, {b})"
+              emitStmt s!"    connect {mem.name}.w.data[{b}], bits({wdNode}, {b * 8 + 7}, {b * 8})"
+          else
+            emitStmt s!"    connect {mem.name}.w.mask, UInt<1>(1)"
+            emitStmt s!"    connect {mem.name}.w.data, {wDataStr}"
+        | none =>
+          emitStmt s!"    connect {mem.name}.w.mask, UInt<1>(1)"
+          emitStmt s!"    connect {mem.name}.w.data, {wDataStr}"
 
     -- 8. Guarded Atomic Rules (`when guard :`)
     for rule in m.rules do
@@ -297,7 +409,7 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
     -- 9. Synchronous formal assertions (`HAssert`) & assume-guarantee contracts (`HAssume`)
     for a in m.asserts do
       let condStr ← emitExpr "    " a.cond.opt
-      emitStmt s!"    assert(clock, {condStr}, not(reset), \"{a.msg}\") : {a.name}"
+      emitStmt s!"    assert({m.domain.clkName}, {condStr}, not({m.domain.rstName}), \"{a.msg}\") : {a.name}"
     for a in m.assumes do
       let condStr ← emitExpr "    " a.cond.opt
       emitStmt s!"    ; formal assume {a.name} ({a.msg}): {condStr}"

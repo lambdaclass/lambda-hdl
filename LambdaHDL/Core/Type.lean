@@ -56,11 +56,17 @@ end HType
 /-- Explicit clock/reset domain descriptor (prevents cross-domain confusion). -/
 structure ClockDomain where
   name            : String := "sys"
+  clkName         : String := "clock"
+  rstName         : String := "reset"
   resetActiveHigh : Bool   := true
   deriving Repr, DecidableEq, Inhabited
 
-/-- Default synchronous active-high reset domain. -/
+/-- Default synchronous active-high reset domain (`clock`, `reset`). -/
 def ClockDomain.default : ClockDomain := {}
+
+/-- Named clock/reset domain with custom clock and reset port names (for true multi-clock modules). -/
+def ClockDomain.mkNamed (name clkName rstName : String) (resetActiveHigh : Bool := true) : ClockDomain :=
+  { name, clkName, rstName, resetActiveHigh }
 
 /-- Explicit memory classification in the type system:
     - `syncBRAM`: 1-cycle synchronous read -> infers true FPGA `RAMB18E1`/`RAMB36E1` Block RAM!

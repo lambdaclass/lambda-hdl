@@ -9,6 +9,10 @@
 #include "VDualCoreTop.h"
 #include "VSkidBuffer32.h"
 #include "VRRArbiter4.h"
+#include "VSync2R1W256.h"
+#include "VByteMaskBRAM256.h"
+#include "VLookupROM64.h"
+#include "VCombMACChain_ElasticPipe2.h"
 
 #include "../gen/golden_vectors.h"
 
@@ -177,6 +181,91 @@ static int test_rr_arbiter4() {
   return 0;
 }
 
+static int test_sync2r1w() {
+  VSync2R1W256 dut;
+  dut.reset = 1; dut.r_addr0 = 0; dut.r_addr1 = 0; dut.w_en = 0; dut.w_addr = 0; dut.w_data = 0;
+  tick(&dut);
+  dut.reset = 0;
+  int n = sizeof(kTDPVectors) / sizeof(kTDPVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kTDPVectors[i];
+    dut.r_addr0 = v.r_addr0; dut.r_addr1 = v.r_addr1;
+    dut.w_en = v.w_en; dut.w_addr = v.w_addr; dut.w_data = v.w_data;
+    dut.eval();
+    if (dut.r_data0 != v.exp_r_data0 || dut.r_data1 != v.exp_r_data1) {
+      std::printf("[FAIL] Sync2R1W256 cyc %d: got (0x%x,0x%x) exp (0x%x,0x%x)\n",
+                  i, dut.r_data0, dut.r_data1, v.exp_r_data0, v.exp_r_data1);
+      return 1;
+    }
+    tick(&dut);
+  }
+  std::printf("[PASS] Sync2R1W256    : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
+static int test_bmram() {
+  VByteMaskBRAM256 dut;
+  dut.reset = 1; dut.r_addr = 0; dut.w_en = 0; dut.w_addr = 0; dut.w_data = 0; dut.w_strb = 0;
+  tick(&dut);
+  dut.reset = 0;
+  int n = sizeof(kBMVectors) / sizeof(kBMVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kBMVectors[i];
+    dut.r_addr = v.r_addr; dut.w_en = v.w_en; dut.w_addr = v.w_addr;
+    dut.w_data = v.w_data; dut.w_strb = v.w_strb;
+    dut.eval();
+    if (dut.r_data != v.exp_r_data) {
+      std::printf("[FAIL] ByteMaskBRAM256 cyc %d: got 0x%x exp 0x%x\n", i, dut.r_data, v.exp_r_data);
+      return 1;
+    }
+    tick(&dut);
+  }
+  std::printf("[PASS] ByteMaskBRAM   : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
+static int test_rom() {
+  VLookupROM64 dut;
+  dut.reset = 1; dut.r_addr = 0;
+  tick(&dut);
+  dut.reset = 0;
+  int n = sizeof(kROMVectors) / sizeof(kROMVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kROMVectors[i];
+    dut.r_addr = v.r_addr;
+    dut.eval();
+    if (dut.r_data != v.exp_r_data) {
+      std::printf("[FAIL] LookupROM64 cyc %d: got 0x%x exp 0x%x\n", i, dut.r_data, v.exp_r_data);
+      return 1;
+    }
+    tick(&dut);
+  }
+  std::printf("[PASS] LookupROM64    : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
+static int test_elastic_pipe() {
+  VCombMACChain_ElasticPipe2 dut;
+  dut.reset = 1; dut.a = 0; dut.b = 0; dut.c = 0; dut.in_valid = 0; dut.out_ready = 0;
+  tick(&dut);
+  dut.reset = 0;
+  int n = sizeof(kElasticPipeVectors) / sizeof(kElasticPipeVectors[0]);
+  for (int i = 0; i < n; ++i) {
+    const auto& v = kElasticPipeVectors[i];
+    dut.a = v.a; dut.b = v.b; dut.c = v.c;
+    dut.in_valid = v.in_valid; dut.out_ready = v.out_ready;
+    dut.eval();
+    if (dut.in_ready != v.exp_in_ready || dut.out_valid != v.exp_out_valid || dut.out != v.exp_out) {
+      std::printf("[FAIL] ElasticPipe2 cyc %d: got (ir=%u ov=%u out=%u) exp (ir=%u ov=%u out=%u)\n",
+                  i, dut.in_ready, dut.out_valid, dut.out, v.exp_in_ready, v.exp_out_valid, v.exp_out);
+      return 1;
+    }
+    tick(&dut);
+  }
+  std::printf("[PASS] ElasticPipe2   : %d/%d cycles matched Lean semantics bit-for-bit\n", n, n);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv);
   int rc = 0;
@@ -186,8 +275,12 @@ int main(int argc, char** argv) {
   rc |= test_dual_core_top();
   rc |= test_skid_buffer32();
   rc |= test_rr_arbiter4();
+  rc |= test_sync2r1w();
+  rc |= test_bmram();
+  rc |= test_rom();
+  rc |= test_elastic_pipe();
   if (rc == 0) {
-    std::printf("=== ALL 6 LAMBDA-HDL DESIGNS PASSED BIT-FOR-BIT VERIFICATION ===\n");
+    std::printf("=== ALL 10 LAMBDA-HDL DESIGNS PASSED BIT-FOR-BIT VERIFICATION ===\n");
   }
   return rc;
 }

@@ -219,9 +219,19 @@ private def emitVecOutputBridge (portName : String) (arrExpr : String) : HType �
     (List.range n).flatMap fun i =>
       emitVecOutputBridge s!"{portName}_{i}" s!"{arrExpr}[{i}]" el
 
-/-- Emit a single `HModule` as synthesizable SystemVerilog. -/
+private def isPureROM (mem : MemDecl) : Bool :=
+  !mem.initData.isEmpty &&
+    match mem.wEn.opt with
+    | .litBit false => true
+    | _             => false
+
+/-- Emit a single `HModule` as synthesizable SystemVerilog (supports single-clock AND true
+    multi-clock CDC domains with `ASYNC_REG`, 2R1W memories, byte-masked writes, and ROMs!). -/
 def emitModule (m : HModule) : String :=
-  let clkPorts := ["  input  logic clock", "  input  logic reset"]
+  let clkPorts := m.allDomains.flatMap fun dom => [
+    s!"  input  logic {dom.clkName}",
+    s!"  input  logic {dom.rstName}"
+  ]
   let inPorts  := m.inputs.flatMap fun p => flattenPorts "input " p.name p.ty
   let outPorts := m.outputs.flatMap fun o => flattenPorts "output" o.name o.ty
   let allPorts := clkPorts ++ inPorts ++ outPorts
@@ -241,28 +251,39 @@ def emitModule (m : HModule) : String :=
           emitAssign l
       | _ => pure ()
 
-    -- 2. Register declarations
+    -- 2. Register declarations (annotating explicit CDC synchronizer flops with `ASYNC_REG`!)
     for r in m.regs do
-      emitDecl (svVarDecl r.name r.ty)
+      if r.cdcSync then
+        emitDecl s!"  (* ASYNC_REG = \"TRUE\" *) {(svVarDecl r.name r.ty).trimAscii.toString}"
+      else
+        emitDecl (svVarDecl r.name r.ty)
 
     -- 3. Local wire declarations
     for w in m.wires do
       emitDecl (svVarDecl w.name w.ty)
 
-    -- 4. Memory declarations + BRAM/LUTRAM blocks
+    -- 4. Memory declarations + optional ROM `initial` contents + multi-port read registers
     for mem in m.mems do
       let depth := 2 ^ mem.addrWidth
       let dw := max mem.dataWidth 1
       emitDecl s!"  logic [{dw - 1}:0] {mem.name} [0:{depth - 1}];"
       emitDecl s!"  logic [{dw - 1}:0] {mem.name}_rdata;"
+      for rp in mem.extraReads do
+        emitDecl s!"  logic [{dw - 1}:0] {mem.name}_{rp.suffix}_rdata;"
+      if !mem.initData.isEmpty then
+        memLines := memLines.push "  initial begin"
+        for i in [0:depth] do
+          let v := mem.initData.getD i 0
+          memLines := memLines.push s!"    {mem.name}[{i}] = {dw}'d{v % (2 ^ dw)};"
+        memLines := memLines.push "  end"
 
     -- 5. Submodule output wires + hierarchical instantiations
     for sub in m.submods do
       for op in sub.outPorts do
         emitDecl (svVarDecl s!"{sub.instName}_{op.name}" op.ty)
       let mut conns : List String := [
-        "    .clock(clock)",
-        "    .reset(reset)"
+        s!"    .{m.domain.clkName}({m.domain.clkName})",
+        s!"    .{m.domain.rstName}({m.domain.rstName})"
       ]
       for iw in sub.inWires do
         let exprStr ← emitExpr iw.expr.opt
@@ -282,94 +303,156 @@ def emitModule (m : HModule) : String :=
       | _ =>
         emitAssign s!"  assign {wId} = {exprStr};"
 
-    -- 7. Memory read/write logic
+    -- 7. Memory read/write logic (supports 2R1W `extraReads`, byte-masked `wStrb`, and `initData` ROMs!)
     for mem in m.mems do
+      let dom := m.findDomain mem.domain
+      let dw := max mem.dataWidth 1
       let rAddrStr ← emitExpr mem.rAddr.opt
       let rEnStr   ← emitExpr mem.rEn.opt
       let wEnStr   ← emitExpr mem.wEn.opt
       let wAddrStr ← emitExpr mem.wAddr.opt
       let wDataStr ← emitExpr mem.wData.opt
+      let romOnly  := isPureROM mem
+      let nBytes   := max (mem.dataWidth / 8) 1
+      let byteMasked := mem.wStrb.isSome && (mem.dataWidth % 8 == 0) && (mem.dataWidth >= 8)
+      let mut strbTmp := ""
+      let mut wdTmp := wDataStr
+      if byteMasked then
+        if let some strbExpr := mem.wStrb then
+          let sStr ← emitExpr strbExpr.opt
+          strbTmp ← freshName s!"{mem.name}_ws"
+          emitDecl (svVarDecl strbTmp (.bv nBytes))
+          emitAssign s!"  assign {strbTmp} = {sStr};"
+          wdTmp ← freshName s!"{mem.name}_wd"
+          emitDecl (svVarDecl wdTmp (.bv dw))
+          emitAssign s!"  assign {wdTmp} = {wDataStr};"
       match mem.kind with
       | .syncBRAM =>
-        memLines := memLines.push "  always_ff @(posedge clock) begin"
-        memLines := memLines.push s!"    if ({wEnStr}) begin"
-        memLines := memLines.push s!"      {mem.name}[{wAddrStr}] <= {wDataStr};"
-        memLines := memLines.push "    end"
-        match mem.rEn.opt with
-        | .litBit true =>
-          memLines := memLines.push s!"    {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
-        | _ =>
-          memLines := memLines.push s!"    if ({rEnStr}) begin"
-          memLines := memLines.push s!"      {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
+        memLines := memLines.push s!"  always_ff @(posedge {dom.clkName}) begin"
+        if romOnly then
+          memLines := memLines.push s!"    if ({dom.rstName}) begin"
+          memLines := memLines.push s!"      {mem.name}_rdata <= {dw}'d0;"
+          for rp in mem.extraReads do
+            memLines := memLines.push s!"      {mem.name}_{rp.suffix}_rdata <= {dw}'d0;"
+          memLines := memLines.push "    end else begin"
+          match mem.rEn.opt with
+          | .litBit true =>
+            memLines := memLines.push s!"      {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
+          | _ =>
+            memLines := memLines.push s!"      if ({rEnStr}) {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
+          for rp in mem.extraReads do
+            let rpAddr ← emitExpr rp.rAddr.opt
+            match rp.rEn.opt with
+            | .litBit true =>
+              memLines := memLines.push s!"      {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
+            | _ =>
+              let rpEn ← emitExpr rp.rEn.opt
+              memLines := memLines.push s!"      if ({rpEn}) {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
           memLines := memLines.push "    end"
+        else
+          memLines := memLines.push s!"    if ({wEnStr}) begin"
+          if byteMasked then
+            for b in [0:nBytes] do
+              memLines := memLines.push s!"      if ({strbTmp}[{b}]) {mem.name}[{wAddrStr}][{b * 8 + 7}:{b * 8}] <= {wdTmp}[{b * 8 + 7}:{b * 8}];"
+          else
+            memLines := memLines.push s!"      {mem.name}[{wAddrStr}] <= {wDataStr};"
+          memLines := memLines.push "    end"
+          match mem.rEn.opt with
+          | .litBit true =>
+            memLines := memLines.push s!"    {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
+          | _ =>
+            memLines := memLines.push s!"    if ({rEnStr}) begin"
+            memLines := memLines.push s!"      {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
+            memLines := memLines.push "    end"
+          for rp in mem.extraReads do
+            let rpAddr ← emitExpr rp.rAddr.opt
+            match rp.rEn.opt with
+            | .litBit true =>
+              memLines := memLines.push s!"    {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
+            | _ =>
+              let rpEn ← emitExpr rp.rEn.opt
+              memLines := memLines.push s!"    if ({rpEn}) begin"
+              memLines := memLines.push s!"      {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
+              memLines := memLines.push "    end"
         memLines := memLines.push "  end"
       | .combLUT =>
-        memLines := memLines.push "  always_ff @(posedge clock) begin"
-        memLines := memLines.push s!"    if ({wEnStr}) begin"
-        memLines := memLines.push s!"      {mem.name}[{wAddrStr}] <= {wDataStr};"
-        memLines := memLines.push "    end"
-        memLines := memLines.push "  end"
+        if !romOnly then
+          memLines := memLines.push s!"  always_ff @(posedge {dom.clkName}) begin"
+          memLines := memLines.push s!"    if ({wEnStr}) begin"
+          if byteMasked then
+            for b in [0:nBytes] do
+              memLines := memLines.push s!"      if ({strbTmp}[{b}]) {mem.name}[{wAddrStr}][{b * 8 + 7}:{b * 8}] <= {wdTmp}[{b * 8 + 7}:{b * 8}];"
+          else
+            memLines := memLines.push s!"      {mem.name}[{wAddrStr}] <= {wDataStr};"
+          memLines := memLines.push "    end"
+          memLines := memLines.push "  end"
         emitAssign s!"  assign {mem.name}_rdata = {mem.name}[{rAddrStr}];"
+        for rp in mem.extraReads do
+          let rpAddr ← emitExpr rp.rAddr.opt
+          emitAssign s!"  assign {mem.name}_{rp.suffix}_rdata = {mem.name}[{rpAddr}];"
 
-    -- 8. Sequential block for registers + guarded atomic rules
-    if !m.regs.isEmpty then
-      seqLines := seqLines.push "  always_ff @(posedge clock) begin"
-      seqLines := seqLines.push "    if (reset) begin"
-      for r in m.regs do
-        for l in emitResetAssigns "      " (svIdent r.name) r.ty r.init do
-          seqLines := seqLines.push l
-      seqLines := seqLines.push "    end else begin"
-      for rule in m.rules do
-        let gOpt := rule.guard.opt
-        match gOpt with
-        | .litBit false => pure ()
-        | .litBit true =>
-          seqLines := seqLines.push s!"      // rule: {rule.name}"
-          for upd in rule.updates do
-            match upd with
-            | .setReg rName ty val =>
-              let vStr ← emitExpr val.opt
-              let rId := svIdent rName
-              match ty with
-              | .vec n _ =>
-                for i in [0:n] do
-                  seqLines := seqLines.push s!"      {rId}[{i}] <= {vStr}[{i}];"
-              | _ =>
-                seqLines := seqLines.push s!"      {rId} <= {vStr};"
-            | .setVecElem rName n idxW _ _ idx val =>
-              let iStr ← emitExpr idx.opt
-              let vStr ← emitExpr val.opt
-              let modIdx := emitModIdx n idxW iStr
-              seqLines := seqLines.push s!"      {svIdent rName}[{modIdx}] <= {vStr};"
-        | _ =>
-          let gStr ← emitExpr gOpt
-          seqLines := seqLines.push s!"      // rule: {rule.name}"
-          seqLines := seqLines.push s!"      if ({gStr}) begin"
-          for upd in rule.updates do
-            match upd with
-            | .setReg rName ty val =>
-              let vStr ← emitExpr val.opt
-              let rId := svIdent rName
-              match ty with
-              | .vec n _ =>
-                for i in [0:n] do
-                  seqLines := seqLines.push s!"        {rId}[{i}] <= {vStr}[{i}];"
-              | _ =>
-                seqLines := seqLines.push s!"        {rId} <= {vStr};"
-            | .setVecElem rName n idxW _ _ idx val =>
-              let iStr ← emitExpr idx.opt
-              let vStr ← emitExpr val.opt
-              let modIdx := emitModIdx n idxW iStr
-              seqLines := seqLines.push s!"        {svIdent rName}[{modIdx}] <= {vStr};"
-          seqLines := seqLines.push "      end"
-      seqLines := seqLines.push "    end"
-      seqLines := seqLines.push "  end"
+    -- 8. Sequential blocks: ONE `always_ff @(posedge dom.clkName)` per clock domain!
+    for dom in m.allDomains do
+      let domRegs  := m.regs.filter  fun r => (m.findDomain r.domain).name == dom.name
+      let domRules := m.rules.filter fun r => (m.findDomain r.domain).name == dom.name
+      if !domRegs.isEmpty then
+        seqLines := seqLines.push s!"  always_ff @(posedge {dom.clkName}) begin"
+        seqLines := seqLines.push s!"    if ({dom.rstName}) begin"
+        for r in domRegs do
+          for l in emitResetAssigns "      " (svIdent r.name) r.ty r.init do
+            seqLines := seqLines.push l
+        seqLines := seqLines.push "    end else begin"
+        for rule in domRules do
+          let gOpt := rule.guard.opt
+          match gOpt with
+          | .litBit false => pure ()
+          | .litBit true =>
+            seqLines := seqLines.push s!"      // rule: {rule.name}"
+            for upd in rule.updates do
+              match upd with
+              | .setReg rName ty val =>
+                let vStr ← emitExpr val.opt
+                let rId := svIdent rName
+                match ty with
+                | .vec n _ =>
+                  for i in [0:n] do
+                    seqLines := seqLines.push s!"      {rId}[{i}] <= {vStr}[{i}];"
+                | _ =>
+                  seqLines := seqLines.push s!"      {rId} <= {vStr};"
+              | .setVecElem rName n idxW _ _ idx val =>
+                let iStr ← emitExpr idx.opt
+                let vStr ← emitExpr val.opt
+                let modIdx := emitModIdx n idxW iStr
+                seqLines := seqLines.push s!"      {svIdent rName}[{modIdx}] <= {vStr};"
+          | _ =>
+            let gStr ← emitExpr gOpt
+            seqLines := seqLines.push s!"      // rule: {rule.name}"
+            seqLines := seqLines.push s!"      if ({gStr}) begin"
+            for upd in rule.updates do
+              match upd with
+              | .setReg rName ty val =>
+                let vStr ← emitExpr val.opt
+                let rId := svIdent rName
+                match ty with
+                | .vec n _ =>
+                  for i in [0:n] do
+                    seqLines := seqLines.push s!"        {rId}[{i}] <= {vStr}[{i}];"
+                | _ =>
+                  seqLines := seqLines.push s!"        {rId} <= {vStr};"
+              | .setVecElem rName n idxW _ _ idx val =>
+                let iStr ← emitExpr idx.opt
+                let vStr ← emitExpr val.opt
+                let modIdx := emitModIdx n idxW iStr
+                seqLines := seqLines.push s!"        {svIdent rName}[{modIdx}] <= {vStr};"
+            seqLines := seqLines.push "      end"
+        seqLines := seqLines.push "    end"
+        seqLines := seqLines.push "  end"
 
     -- 9. Synchronous formal assertions (`HAssert`) & assumptions (`HAssume`)
     if !m.asserts.isEmpty then
       seqLines := seqLines.push "  `ifndef SYNTHESIS"
-      seqLines := seqLines.push "  always_ff @(posedge clock) begin"
-      seqLines := seqLines.push "    if (!reset) begin"
+      seqLines := seqLines.push s!"  always_ff @(posedge {m.domain.clkName}) begin"
+      seqLines := seqLines.push s!"    if (!{m.domain.rstName}) begin"
       for a in m.asserts do
         let condStr ← emitExpr a.cond.opt
         seqLines := seqLines.push s!"      if (!({condStr})) begin"
@@ -380,8 +463,8 @@ def emitModule (m : HModule) : String :=
       seqLines := seqLines.push "  `endif"
     if !m.assumes.isEmpty then
       seqLines := seqLines.push "  `ifdef FORMAL"
-      seqLines := seqLines.push "  always_ff @(posedge clock) begin"
-      seqLines := seqLines.push "    if (!reset) begin"
+      seqLines := seqLines.push s!"  always_ff @(posedge {m.domain.clkName}) begin"
+      seqLines := seqLines.push s!"    if (!{m.domain.rstName}) begin"
       for a in m.assumes do
         let condStr ← emitExpr a.cond.opt
         seqLines := seqLines.push s!"      // assume {a.name}: {a.msg}"
@@ -415,5 +498,38 @@ def emitDesign (d : HDesign) : String :=
 /-- Convenience helper to emit a standalone single `HModule` as SystemVerilog. -/
 def emitSingleModule (m : HModule) : String :=
   emitDesign { top := m.name, modules := [m] }
+
+/-- Emit standard Synopsys `.sdc` timing & CDC false-path constraints for a multi-clock `HModule`. -/
+def emitSDCConstraints (m : HModule) (defaultPeriodNs : String := "10.0") : String := Id.run do
+  let mut lines : Array String := #[
+    s!"# Auto-generated by LambdaHDL v0.13 SDC Constraint Emitter for {m.name}",
+    ""
+  ]
+  for dom in m.allDomains do
+    lines := lines.push s!"create_clock -name {dom.clkName} -period {defaultPeriodNs} [get_ports {dom.clkName}]"
+  if m.allDomains.length > 1 then
+    let groups := m.allDomains.map fun d => s!"-group [get_clocks {d.clkName}]"
+    lines := lines.push s!"set_clock_groups -asynchronous {String.intercalate " " groups}"
+  for r in m.regs do
+    if r.cdcSync then
+      lines := lines.push s!"set_false_path -to [get_pins -hier *{svIdent r.name}*/D]"
+  String.intercalate "\n" lines.toList ++ "\n"
+
+/-- Emit Xilinx Vivado `.xdc` timing, `ASYNC_REG`, and CDC false-path constraints for an `HModule`. -/
+def emitXDCConstraints (m : HModule) (defaultPeriodNs : String := "10.0") : String := Id.run do
+  let mut lines : Array String := #[
+    s!"# Auto-generated by LambdaHDL v0.13 Xilinx XDC Constraint Emitter for {m.name}",
+    ""
+  ]
+  for dom in m.allDomains do
+    lines := lines.push s!"create_clock -name {dom.clkName} -period {defaultPeriodNs} [get_ports {dom.clkName}]"
+  if m.allDomains.length > 1 then
+    let groups := m.allDomains.map fun d => s!"-group [get_clocks {d.clkName}]"
+    lines := lines.push s!"set_clock_groups -asynchronous {String.intercalate " " groups}"
+  for r in m.regs do
+    if r.cdcSync then
+      lines := lines.push s!"set_property ASYNC_REG TRUE [get_cells -hier -filter \{NAME =~ *{svIdent r.name}*}]"
+      lines := lines.push s!"set_false_path -to [get_cells -hier -filter \{NAME =~ *{svIdent r.name}*}]"
+  String.intercalate "\n" lines.toList ++ "\n"
 
 end LambdaHDL.Backend.Verilog

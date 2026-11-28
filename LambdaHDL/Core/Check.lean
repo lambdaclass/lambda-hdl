@@ -32,10 +32,72 @@ def moduleSymbolTable (m : HModule) : List (String × HType) :=
   let inSyms   := m.inputs.map fun p => (p.name, p.ty)
   let regSyms  := m.regs.map fun r => (r.name, r.ty)
   let wireSyms := m.wires.map fun w => (w.name, w.ty)
-  let memSyms  := m.mems.map fun mem => (mem.name ++ "_rdata", .bv mem.dataWidth)
+  let memSyms  := m.mems.flatMap fun mem =>
+    (mem.name ++ "_rdata", .bv mem.dataWidth) ::
+      (mem.extraReads.map fun rp => (s!"{mem.name}_{rp.suffix}_rdata", .bv mem.dataWidth))
   let subSyms  := m.submods.flatMap fun sub =>
     sub.outPorts.map fun op => (sub.instName ++ "_" ++ op.name, op.ty)
   inSyms ++ regSyms ++ wireSyms ++ memSyms ++ subSyms
+
+/-- Collect the declared clock domain of every signal in a multi-clock module. -/
+def moduleDomainTable (m : HModule) : List (String × String) :=
+  let inDoms   := m.inputs.map fun p => (p.name, p.domain)
+  let regDoms  := m.regs.map fun r => (r.name, r.domain)
+  let wireDoms := m.wires.map fun w => (w.name, w.domain)
+  let memDoms  := m.mems.flatMap fun mem =>
+    (mem.name ++ "_rdata", mem.domain) ::
+      (mem.extraReads.map fun rp => (s!"{mem.name}_{rp.suffix}_rdata", mem.domain))
+  let subDoms  := m.submods.flatMap fun sub =>
+    sub.outPorts.map fun op => (sub.instName ++ "_" ++ op.name, m.domain.name)
+  inDoms ++ regDoms ++ wireDoms ++ memDoms ++ subDoms
+
+/-- **Static Clock-Domain Crossing (CDC) Violation Checker (`checkCDC`)**:
+    For multi-clock modules (`!m.extraDomains.isEmpty`), verifies that:
+    1. Every wire and output only reads signals from its own clock domain (zero combinational CDC!).
+    2. Every rule updates registers exclusively in its own clock domain.
+    3. Ordinary rules (`cdcAllowed = false`) only read signals from their own clock domain.
+    4. Explicit CDC rules (`cdcAllowed = true`) may ONLY write to `cdcSync = true` synchronizer flops! -/
+def checkCDC (m : HModule) : Except String Unit := do
+  if m.extraDomains.isEmpty then
+    return ()
+  let validDoms := m.allDomains.map (·.name)
+  let domTable := moduleDomainTable m
+  let domOf (nm : String) : String :=
+    (domTable.find? (·.1 == nm)).map (·.2) |>.getD m.domain.name
+  for w in m.wires do
+    if !validDoms.contains w.domain then
+      throw s!"[{m.name}] Wire '{w.name}' references undeclared clock domain '{w.domain}'"
+    for (rnm, _) in w.expr.freeRefs do
+      let rd := domOf rnm
+      if rd != w.domain then
+        throw s!"[CDC VIOLATION] {m.name}.wire.{w.name} (domain '{w.domain}') reads '{rnm}' from domain '{rd}'"
+  for o in m.outputs do
+    for (rnm, _) in o.expr.freeRefs do
+      let rd := domOf rnm
+      if rd != o.domain then
+        throw s!"[CDC VIOLATION] {m.name}.out.{o.name} (domain '{o.domain}') reads '{rnm}' from domain '{rd}'"
+  for r in m.rules do
+    if !validDoms.contains r.domain then
+      throw s!"[{m.name}] Rule '{r.name}' references undeclared clock domain '{r.domain}'"
+    if !r.cdcAllowed then
+      for (rnm, _) in r.guard.freeRefs do
+        let rd := domOf rnm
+        if rd != r.domain then
+          throw s!"[CDC VIOLATION] {m.name}.rule.{r.name}.guard (domain '{r.domain}') reads '{rnm}' from domain '{rd}'"
+    for u in r.updates do
+      let tgt := u.targetName
+      match m.regs.find? (·.name == tgt) with
+      | none => pure ()
+      | some regDecl =>
+        if regDecl.domain != r.domain then
+          throw s!"[CDC VIOLATION] {m.name}.rule.{r.name} (domain '{r.domain}') writes reg '{tgt}' in domain '{regDecl.domain}'"
+        if r.cdcAllowed && !regDecl.cdcSync then
+          throw s!"[CDC VIOLATION] {m.name}.rule.{r.name} (cdcAllowed) writes non-synchronizer reg '{tgt}' (must use cdcSyncReg!)"
+      if !r.cdcAllowed then
+        for (rnm, _) in u.freeRefs do
+          let rd := domOf rnm
+          if rd != r.domain then
+            throw s!"[CDC VIOLATION] {m.name}.rule.{r.name} (domain '{r.domain}') reads '{rnm}' from domain '{rd}' without cdcSyncRule!"
 
 private def checkRefsInScope (ctx : String) (scope : List (String × HType))
     (refs : List (String × HType)) : Except String Unit := do
@@ -91,10 +153,13 @@ def checkModule (m : HModule) : Except String Unit := do
   for w in m.wires do
     checkRefsInScope s!"{m.name}.wire.{w.name}" scope w.expr.freeRefs
   checkWireAcyclic m.name m.wires
-  -- Check memories
+  -- Check memories (including extra read ports & optional byte write strobe)
   for mem in m.mems do
+    let extraRefs := mem.extraReads.flatMap fun rp => rp.rAddr.freeRefs ++ rp.rEn.freeRefs
+    let strbRefs  := match mem.wStrb with | some s => s.freeRefs | none => []
     checkRefsInScope s!"{m.name}.mem.{mem.name}" scope
-      (mem.rAddr.freeRefs ++ mem.rEn.freeRefs ++ mem.wEn.freeRefs ++ mem.wAddr.freeRefs ++ mem.wData.freeRefs)
+      (mem.rAddr.freeRefs ++ mem.rEn.freeRefs ++ mem.wEn.freeRefs ++
+       mem.wAddr.freeRefs ++ mem.wData.freeRefs ++ extraRefs ++ strbRefs)
   -- Check submodule input expressions
   for sub in m.submods do
     for iw in sub.inWires do
@@ -125,6 +190,8 @@ def checkModule (m : HModule) : Except String Unit := do
     checkRefsInScope s!"{m.name}.assume.{a.name}" scope a.cond.freeRefs
   for o in m.outputs do
     checkRefsInScope s!"{m.name}.out.{o.name}" scope o.expr.freeRefs
+  -- Static multi-clock CDC check (no-op for single-clock modules)
+  checkCDC m
 
 /-- Statically check an entire hierarchical `HDesign` (modules, hierarchy, and port ABIs). -/
 def checkDesign (d : HDesign) : Except String Unit := do

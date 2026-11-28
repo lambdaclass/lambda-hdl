@@ -2,6 +2,28 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.13.0] — 2026-11-28 (True Multi-Clock CDC + Static Checker + SDC/XDC, Elastic Backpressured `AutoPipeline`, & 2R1W/Byte-Masked/ROM Memories)
+
+### Added
+- **True Multi-Clock / Multi-Reset `HModule` + Static CDC Violation Rejection + `.sdc`/`.xdc` Constraints** ([Type.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Type.lean), [Module.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Module.lean), [Builder.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Builder.lean), [Check.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Check.lean), [FIRRTL.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/FIRRTL.lean), [Verilog.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/Verilog.lean), [AsyncFIFO.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Protocols/AsyncFIFO.lean)):
+  - Added multi-clock domain support (`ClockDomain.mkNamed`, `extraDomains`, `addDomain`, `inDomain`, `cdcSyncReg`, `cdcSyncRule`) with separate per-domain clock/reset ports and per-domain `always_ff` blocks + `(* ASYNC_REG = "TRUE" *)` synthesis attributes.
+  - Added **`Check.checkCDC`** statically rejecting illegal cross-domain wire/output/rule reads unless crossing through explicit `cdcSyncRule` → `cdcSyncReg` boundaries (verified with live negative test `BuggyCDCCross`!).
+  - Added **`Verilog.emitSDCConstraints`** & **`Verilog.emitXDCConstraints`** emitting `create_clock`, `set_clock_groups -asynchronous`, `ASYNC_REG`, and `set_false_path` constraints.
+  - Added true dual-clock **`AsyncFIFO4DualClk`** (`wr_clk`/`wr_rst` + `rd_clk`/`rd_rst`), synthesizing in Yosys Xilinx 7-Series with **`2 × BUFG`**, **73 LCs**, **182 `FDRE`**, 0 latches!
+- **Stallable / Backpressured Elastic `AutoPipeline` (`autoPipelineElastic`) & Stream Soundness Proofs** ([AutoPipeline.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/AutoPipeline.lean), [Soundness.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Proofs/Soundness.lean)):
+  - Automatically inserts `in_valid`/`in_ready`/`out_valid`/`out_ready` elastic control, valid shift chain, and zero-bubble backpressure stall gating (`pipeEn = !out_valid || out_ready`).
+  - Proved **`autoPipeElastic_stall_holds`**, **`autoPipeElastic_step`**, **`autoPipeElastic_all_cycles`**, and **`autoPipeElastic_retiming_sound`** (zero `sorry`) across **ARBITRARY stall/backpressure schedules** `en : Nat → Bool`!
+  - Verified `CombMACChain_ElasticPipe2` bit-exact across Lean ≡ CppSim ≡ Verilator (`firtool` + Direct SV) under multi-cycle backpressure + Yosys LEC PASS!
+- **Multi-Port (`2R1W`), Byte-Masked (`wStrb`), & Pre-Initialized ROM (`memROM`) Memories** ([Module.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Module.lean), [Builder.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/Builder.lean), [FIRRTL.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/FIRRTL.lean), [Verilog.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/Verilog.lean), [CppSim.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Backend/CppSim.lean), [Showcase.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Examples/Showcase.lean)):
+  - Added `memBRAM2R1W`, `memBRAMByteMasked`, and `memROM` across Lean semantics, FIRRTL 4.0, Direct SV, and Native C++17 Sim.
+  - Verified `Sync2R1W256` (**`2 × RAMB18E1`, 0 LCs**), `ByteMaskBRAM256` (**`1 × RAMB18E1`, 2 LCs**), and `LookupROM64` (**9 LCs, 12 `FDRE`**) bit-exact across all 4 simulation flows + Yosys LEC + Xilinx 7-Series synthesis!
+
+### Verified
+- **55 Zero-`sorry` Lean 4 Theorems** (`Audit.lean`), zero custom axioms, zero compiler warnings.
+- **10/10 Designs 4-Way Bit-for-Bit Verified** (Lean ≡ CppSim ≡ CIRCT `firtool` Verilator ≡ Direct SV Verilator).
+- **21/21 Positive Z3 Proofs `unsat` + 6/6 Non-Vacuity Mutants `sat` + 1/1 Static CDC Violation Neg-Test Rejected**.
+- **14/14 Exhaustive Yosys Backend LEC PASS + 1/1 Non-Vacuity LEC Mutant REJECTED**.
+
 ## [0.12.0] — 2026-11-28 (Typed Handles, `HAssume` + Hierarchical/Compositional SMT2, Full $N$-Rule ORAAT & Verified DCE)
 
 ### Added

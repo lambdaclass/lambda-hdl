@@ -1,6 +1,7 @@
 import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
+import LambdaHDL.Core.Builder
 import LambdaHDL.Core.Pipeline
 
 /-!
@@ -256,5 +257,49 @@ def dualCoreTop : HModule :=
 /-- Complete hierarchical design (`VecMACCore` + `DualCoreTop`). -/
 def dualCoreTopDesign : HDesign :=
   { top := "DualCoreTop", modules := [vecMACCore 4, dualCoreTop] }
+
+/-! ## 5. `Sync2R1W256`, `ByteMaskBRAM256`, & `LookupROM64` (v0.13 Advanced Memories) -/
+
+/-- Explicit 2-Read / 1-Write 256 × 32-bit synchronous BRAM (`memBRAM2R1W`). -/
+def sync2R1W256 : HModule :=
+  LambdaHDL.Builder.buildModule "Sync2R1W256" do
+    let rAddr0 ← LambdaHDL.Builder.inputBV "r_addr0" 8
+    let rAddr1 ← LambdaHDL.Builder.inputBV "r_addr1" 8
+    let wEn    ← LambdaHDL.Builder.inputBit "w_en"
+    let wAddr  ← LambdaHDL.Builder.inputBV "w_addr" 8
+    let wData  ← LambdaHDL.Builder.inputBV "w_data" 32
+    let (rd0, rd1) ← LambdaHDL.Builder.memBRAM2R1W "tdp" 8 32 rAddr0 rAddr1 wEn wAddr wData
+    LambdaHDL.Builder.output "r_data0" rd0
+    LambdaHDL.Builder.output "r_data1" rd1
+
+def sync2R1W256Design : HDesign :=
+  { top := "Sync2R1W256", modules := [sync2R1W256] }
+
+/-- Explicit 256 × 32-bit byte-masked synchronous BRAM with 4-bit `w_strb` (`memBRAMByteMasked`). -/
+def byteMaskBRAM256 : HModule :=
+  LambdaHDL.Builder.buildModule "ByteMaskBRAM256" do
+    let rAddr ← LambdaHDL.Builder.inputBV "r_addr" 8
+    let wEn   ← LambdaHDL.Builder.inputBit "w_en"
+    let wAddr ← LambdaHDL.Builder.inputBV "w_addr" 8
+    let wData ← LambdaHDL.Builder.inputBV "w_data" 32
+    let wStrb ← LambdaHDL.Builder.inputBV "w_strb" 4
+    let rdata ← LambdaHDL.Builder.memBRAMByteMasked "bmram" 8 32 rAddr wEn wAddr wData wStrb
+    LambdaHDL.Builder.output "r_data" rdata
+
+def byteMaskBRAM256Design : HDesign :=
+  { top := "ByteMaskBRAM256", modules := [byteMaskBRAM256] }
+
+/-- Pre-initialized 64 × 32-bit synchronous Lookup ROM (`memROM`: `rom[i] = 0xA5000000 | (i * i)`). -/
+def lookupROM64Table : Array Nat :=
+  Array.ofFn (n := 64) fun i => 0xA5000000 + i.val * i.val
+
+def lookupROM64 : HModule :=
+  LambdaHDL.Builder.buildModule "LookupROM64" do
+    let rAddr ← LambdaHDL.Builder.inputBV "r_addr" 6
+    let rdata ← LambdaHDL.Builder.memROM "lutrom" 6 32 lookupROM64Table rAddr true
+    LambdaHDL.Builder.output "r_data" rdata
+
+def lookupROM64Design : HDesign :=
+  { top := "LookupROM64", modules := [lookupROM64] }
 
 end LambdaHDL.Examples
