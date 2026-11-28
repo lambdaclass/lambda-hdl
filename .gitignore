@@ -7,3 +7,6 @@ sim/tb_firtool
 sim/tb_direct
 *.vcd
 result
+
+__pycache__/
+*.pyc
