@@ -91,29 +91,36 @@ def run_z3_file(path: Path, expected: str):
     return res
 
 
+LEC_PY = Path(__file__).resolve().parent / "lec.py"
+
+
+def run_lec(top: str, ref: Path, cand: Path, gen_dir: Path, cells: str = None, timeout: int = 600):
+    """Unbounded equivalence via scripts/lec.py: REF (gold, its X fixed to 0) vs CAND (gate, its X free)."""
+    cmd = [sys.executable, "-I", str(LEC_PY), top, str(ref), str(cand), "--workdir", str(gen_dir / "lec")]
+    if cells:
+        cmd += ["--cand-cells", cells]
+    rc, out, err = run_cmd(cmd, timeout=timeout + 60)
+    msg = out.strip().splitlines()[-1].strip() if out.strip() else err.strip()[:300]
+    return {"ok": rc == 0, "method": "unbounded_lec_dprove_pdr", "rc": rc, "result": msg}
+
+
 def run_rtl_lec(design: str, gen_dir: Path, is_autopipe: bool, sv_override: Path = None):
-    sv_gold = sv_override if sv_override else (gen_dir / f"{design}.sv")
-    sv_firtool = gen_dir / f"{design}_firtool.sv"
-    if not sv_gold.exists() or not sv_firtool.exists():
-        return {"ok": False, "skipped": True, "reason": f"missing {sv_gold} or {sv_firtool}"}
+    # The REFERENCE is always the Lean-emitted direct SV. The candidate (an AI-proposed SV, or by
+    # default the CIRCT firtool SV) is the gate side, so X on candidate outputs can never be ignored.
+    ref = gen_dir / f"{design}.sv"
+    cand = sv_override if sv_override else (gen_dir / f"{design}_firtool.sv")
+    if not ref.exists() or not cand.exists():
+        return {"ok": False, "skipped": True, "reason": f"missing {ref} or {cand}"}
     if is_autopipe:
         script = (
-            f"read_verilog -sv -DSYNTHESIS {sv_gold}; prep -top {design}; opt; rename {design} gold; design -stash gold; "
-            f"read_verilog -sv -DSYNTHESIS {sv_firtool}; prep -top {design}; opt; rename {design} gate; "
+            f"read_verilog -sv -DSYNTHESIS {ref}; prep -top {design}; opt; rename {design} gold; design -stash gold; "
+            f"read_verilog -sv -DSYNTHESIS {cand}; prep -top {design}; opt; rename {design} gate; "
             f"design -copy-from gold -as gold gold; equiv_make gold gate equiv; prep -top equiv; "
             f"equiv_simple -undef; equiv_induct -undef; equiv_status -assert"
         )
-        method = "equiv_induct_candidate" if sv_override else "equiv_induct"
-    else:
-        script = (
-            f"read_verilog -sv -DSYNTHESIS {sv_gold}; prep -top {design}; memory_map; flatten; rename {design} gold; design -stash gold; "
-            f"read_verilog -sv -DSYNTHESIS {sv_firtool}; prep -top {design}; memory_map; flatten; rename {design} gate; "
-            f"design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; "
-            f"hierarchy -top miter; sat -verify -prove-asserts -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter"
-        )
-        method = "sat_miter_seq8_candidate" if sv_override else "sat_miter_seq8"
-    rc, _, err = run_cmd(["yosys", "-q", "-p", script], timeout=90)
-    return {"ok": rc == 0, "method": method, "rc": rc, "err": err.strip()[:300]}
+        rc, _, err = run_cmd(["yosys", "-q", "-p", script], timeout=300)
+        return {"ok": rc == 0, "method": "equiv_induct", "rc": rc, "err": err.strip()[:300]}
+    return run_lec(design, ref, cand, gen_dir)
 
 
 def run_ecp5_synth_and_gate_lec(design: str, gen_dir: Path, sv_override: Path = None):
@@ -129,25 +136,18 @@ def run_ecp5_synth_and_gate_lec(design: str, gen_dir: Path, sv_override: Path = 
         f"synth_ecp5 -top {design} -json {json_path}; "
         f"write_verilog -noattr {gates_path}"
     )
-    rc_s, _, err_s = run_cmd(["yosys", "-q", "-p", synth_script], timeout=90)
+    rc_s, _, err_s = run_cmd(["yosys", "-q", "-p", synth_script], timeout=300)
     if rc_s != 0:
         return {"synth_ok": False, "gate_lec_ok": False, "rc": rc_s, "err": err_s.strip()[:300]}
 
-    # Prove RTL === post-synth_ecp5 gate-level netlist using Yosys ECP5 cell simulation models!
-    lec_script = (
-        f"read_verilog -sv -DSYNTHESIS {sv_path}; prep -top {design}; memory_map; flatten; rename {design} gold; design -stash gold; "
-        f"read_verilog +/ecp5/cells_sim.v; read_verilog {gates_path}; "
-        f"hierarchy -top {design}; proc; memory_map; flatten; opt; rename {design} gate; "
-        f"design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; "
-        f"hierarchy -top miter; sat -verify -prove-asserts -prove-skip 1 -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter"
-    )
-    rc_l, _, err_l = run_cmd(["yosys", "-q", "-p", lec_script], timeout=90)
+    # Gate netlist (of the candidate) vs the REFERENCE RTL, unbounded, with ECP5 cell models.
+    lec = run_lec(design, gen_dir / f"{design}.sv", gates_path, gen_dir, cells="ecp5")
     return {
         "synth_ok": True,
-        "gate_lec_ok": rc_l == 0,
+        "gate_lec_ok": lec["ok"],
+        "gate_lec": lec,
         "json_path": str(json_path),
         "gates_path": str(gates_path),
-        "gate_lec_err": "" if rc_l == 0 else err_l.strip()[:300],
     }
 
 
@@ -300,6 +300,9 @@ def evaluate_design(
     return {
         "design": design,
         "sv_source": str(sv_override) if sv_override else str(gen_dir / f"{design}.sv"),
+        # Z3 proofs are about the Lean-emitted REFERENCE design. They carry over to a candidate only
+        # because the candidate must also pass the unbounded RTL/gate equivalence check against it.
+        "z3_scope": "reference design; transfers to candidate via unbounded RTL LEC",
         "verified_pass": verified_pass,
         "z3_checks_count": len(z3_checks),
         "z3_all_ok": z3_all_ok,

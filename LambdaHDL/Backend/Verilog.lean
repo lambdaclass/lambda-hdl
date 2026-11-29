@@ -55,7 +55,7 @@ private def svReservedKeywords : List String :=
    "negedge", "time", "real", "event", "table", "primitive", "config", "assert"]
 
 /-- Escape SystemVerilog reserved keywords (such as `buf`, `not`, `and`) safely. -/
-private def svIdent (name : String) : String :=
+def svIdent (name : String) : String :=
   if svReservedKeywords.contains name then s!"_sv_{name}" else name
 
 /-- Flattened scalar port declarations for any `HType` (matches `firtool` `_0`, `_1`, ... ABI). -/
@@ -81,6 +81,11 @@ where
       if rest.isEmpty then s!"[0:{n - 1}]" else s!"[0:{n - 1}]{rest}"
     | _ => ""
 
+/-- Declare an internal temporary that is ALWAYS a packed vector (`logic [w-1:0]`, even for
+    `w = 1`) so part-selects such as `tmp[0:0]` on it are legal SystemVerilog. -/
+private def svTmpDecl (name : String) (w : Nat) : String :=
+  s!"  logic [{max w 1 - 1}:0] {svIdent name};"
+
 /-- Emit reset assignment lines for any `HType` value (scalar or `Vec n`). -/
 private def emitResetAssigns (indent : String) (lhs : String) : (t : HType) → t.denote → List String
   | .bit, b  => [s!"{indent}{lhs} <= 1'b{if b then 1 else 0};"]
@@ -92,18 +97,31 @@ private def emitResetAssigns (indent : String) (lhs : String) : (t : HType) → 
 /-- Emit index modulo `n` in SystemVerilog (always binds wide expressions to a temp wire so
     part-selects are 100% valid IEEE 1800-2017 SystemVerilog in Yosys and Verilator!). -/
 private def emitModIdx (n idxW : Nat) (ixExpr : String) : EmitM String := do
+  -- The returned index is ALWAYS exactly `clog2 n` bits wide (lint-clean: no WIDTH warnings).
+  let idxW := max idxW 1
   if n <= 1 then
     return "1'b0"
   else if isPow2 n then
     let b := clog2 n
-    if idxW <= b then return ixExpr
-    else
-      let tmp ← freshName "mi"
-      emitDecl (svVarDecl tmp (.bv (max idxW 1)))
-      emitAssign s!"  assign {tmp} = {ixExpr};"
-      return s!"{tmp}[{b - 1}:0]"
+    let tmp ← freshName "mi"
+    emitDecl (svTmpDecl tmp idxW)
+    emitAssign s!"  assign {tmp} = {ixExpr};"
+    if idxW == b then return tmp
+    else if idxW > b then return s!"{tmp}[{b - 1}:0]"
+    else return s!"\{{b - idxW}'d0, {tmp}}"
   else
-    return s!"(({ixExpr}) % {n})"
+    -- Bind the index to an `idxW`-wide temp FIRST so carries of e.g. `a + b` are truncated to
+    -- `idxW` bits (as in Lean `BitVec` semantics), then reduce `% n` at a fixed width.
+    let b := clog2 n
+    let cw := max idxW b
+    let tmp ← freshName "mi"
+    emitDecl (svTmpDecl tmp idxW)
+    emitAssign s!"  assign {tmp} = {ixExpr};"
+    let ext := if cw == idxW then tmp else s!"\{{cw - idxW}'d0, {tmp}}"
+    let rem ← freshName "mr"
+    emitDecl (svTmpDecl rem cw)
+    emitAssign s!"  assign {rem} = {ext} % {cw}'d{n};"
+    if cw == b then return rem else return s!"{rem}[{b - 1}:0]"
 
 private def resetCond (dom : ClockDomain) : String :=
   if dom.resetActiveHigh then dom.rstName else s!"!{dom.rstName}"
@@ -141,12 +159,12 @@ private partial def emitExpr : {t : HType} → HExpr t → EmitM String
     else if lo + len' <= w then
       -- Bind non-identifier expression to a temporary wire so part-select is always valid SV
       let tmp ← freshName "sl"
-      emitDecl (svVarDecl tmp (.bv (max w 1)))
+      emitDecl (svTmpDecl tmp w)
       emitAssign s!"  assign {tmp} = {sa};"
       return s!"{tmp}[{lo + len' - 1}:{lo}]"
     else
       let tmp ← freshName "sl"
-      emitDecl (svVarDecl tmp (.bv (max w 1)))
+      emitDecl (svTmpDecl tmp w)
       emitAssign s!"  assign {tmp} = {sa};"
       let padW := lo + len' - w
       return s!"\{{padW}'d0, {tmp}[{w - 1}:{lo}]}"
@@ -161,7 +179,7 @@ private partial def emitExpr : {t : HType} → HExpr t → EmitM String
     else if ow > w' then return s!"\{{ow - w'}'d0, {sa}}"
     else
       let tmp ← freshName "zx"
-      emitDecl (svVarDecl tmp (.bv w'))
+      emitDecl (svTmpDecl tmp w')
       emitAssign s!"  assign {tmp} = {sa};"
       return s!"{tmp}[{ow - 1}:0]"
   | _, .bvSext (w := w) a outW => do
@@ -171,13 +189,13 @@ private partial def emitExpr : {t : HType} → HExpr t → EmitM String
     if ow == w' then return sa
     else if ow > w' then
       let tmp ← freshName "sx"
-      emitDecl (svVarDecl tmp (.bv w'))
+      emitDecl (svTmpDecl tmp w')
       emitAssign s!"  assign {tmp} = {sa};"
       let rep := ow - w'
       return s!"\{\{{rep}\{{tmp}[{w' - 1}]}}, {tmp}}"
     else
       let tmp ← freshName "sx"
-      emitDecl (svVarDecl tmp (.bv w'))
+      emitDecl (svTmpDecl tmp w')
       emitAssign s!"  assign {tmp} = {sa};"
       return s!"{tmp}[{ow - 1}:0]"
   | _, .mux (t := t) c tV fV => do
@@ -310,6 +328,8 @@ def emitModule (m : HModule) : String :=
           s!"    .{m.domain.clkName}({m.domain.clkName})",
           s!"    .{m.domain.rstName}({m.domain.rstName})"
         ] else []
+      for (cp, dName) in bb.clockPorts do
+        conns := conns ++ [s!"    .{cp}({(m.findDomain dName).clkName})"]
       for iw in bb.inWires do
         let exprStr ← emitExpr iw.expr.opt
         conns := conns ++ flattenPortConns iw.portName exprStr iw.ty
@@ -351,10 +371,10 @@ def emitModule (m : HModule) : String :=
         if let some strbExpr := mem.wStrb then
           let sStr ← emitExpr strbExpr.opt
           strbTmp ← freshName s!"{mem.name}_ws"
-          emitDecl (svVarDecl strbTmp (.bv nBytes))
+          emitDecl (svTmpDecl strbTmp nBytes)
           emitAssign s!"  assign {strbTmp} = {sStr};"
           wdTmp ← freshName s!"{mem.name}_wd"
-          emitDecl (svVarDecl wdTmp (.bv dw))
+          emitDecl (svTmpDecl wdTmp dw)
           emitAssign s!"  assign {wdTmp} = {wDataStr};"
       match mem.kind with
       | .syncBRAM =>
@@ -387,23 +407,26 @@ def emitModule (m : HModule) : String :=
           else
             memLines := memLines.push s!"      {mem.name}[{wAddrStr}] <= {wDataStr};"
           memLines := memLines.push "    end"
+          -- Registered read outputs are cleared by reset (Lean/CppSim/SMT2: latch starts at 0)
+          memLines := memLines.push s!"    if ({resetCond dom}) begin"
+          memLines := memLines.push s!"      {mem.name}_rdata <= {dw}'d0;"
+          for rp in mem.extraReads do
+            memLines := memLines.push s!"      {mem.name}_{rp.suffix}_rdata <= {dw}'d0;"
+          memLines := memLines.push "    end else begin"
           match mem.rEn.opt with
           | .litBit true =>
-            memLines := memLines.push s!"    {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
-          | _ =>
-            memLines := memLines.push s!"    if ({rEnStr}) begin"
             memLines := memLines.push s!"      {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
-            memLines := memLines.push "    end"
+          | _ =>
+            memLines := memLines.push s!"      if ({rEnStr}) {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
           for rp in mem.extraReads do
             let rpAddr ← emitExpr rp.rAddr.opt
             match rp.rEn.opt with
             | .litBit true =>
-              memLines := memLines.push s!"    {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
+              memLines := memLines.push s!"      {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
             | _ =>
               let rpEn ← emitExpr rp.rEn.opt
-              memLines := memLines.push s!"    if ({rpEn}) begin"
-              memLines := memLines.push s!"      {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
-              memLines := memLines.push "    end"
+              memLines := memLines.push s!"      if ({rpEn}) {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
+          memLines := memLines.push "    end"
         memLines := memLines.push "  end"
       | .combLUT =>
         if !romOnly then
@@ -481,7 +504,9 @@ def emitModule (m : HModule) : String :=
     -- 9. Synchronous formal assertions (`HAssert`) & assumptions (`HAssume`)
     if !m.asserts.isEmpty then
       seqLines := seqLines.push "  `ifndef SYNTHESIS"
-      seqLines := seqLines.push s!"  always_ff @(posedge {m.domain.clkName}) begin"
+      -- Simulation-only checker: plain `always` (not `always_ff`), since `$fatal` is not a
+      -- synthesizable statement and some simulators warn about it inside `always_ff`.
+      seqLines := seqLines.push s!"  always @(posedge {m.domain.clkName}) begin"
       seqLines := seqLines.push s!"    if ({notResetCond m.domain}) begin"
       for a in m.asserts do
         let condStr ← emitExpr a.cond.opt
@@ -529,6 +554,29 @@ def emitDesign (d : HDesign) : String :=
 def emitSingleModule (m : HModule) : String :=
   emitDesign { top := m.name, modules := [m] }
 
+/-- Clock domain of a signal name in `m` (registers, inputs, wires, memory read data). -/
+private def signalDomain (m : HModule) (nm : String) : String :=
+  match m.regs.find? (·.name == nm) with
+  | some r => (m.findDomain r.domain).name
+  | none =>
+    match m.inputs.find? (·.name == nm) with
+    | some p => (m.findDomain p.domain).name
+    | none =>
+      match m.wires.find? (·.name == nm) with
+      | some w => (m.findDomain w.domain).name
+      | none =>
+        match m.mems.find? (fun mem => nm.startsWith (mem.name ++ "_") && nm.endsWith "_rdata") with
+        | some mem => (m.findDomain mem.domain).name
+        | none => m.domain.name
+
+/-- A `cdcSync` register is a FIRST synchronizer stage iff some update of it reads a signal from a
+    different clock domain (the asynchronous capture). Later stages (e.g. `_s2 <= _s1`) only read
+    same-domain synchronizer flops and MUST stay timed. -/
+private def isFirstSyncStage (m : HModule) (r : RegDecl) : Bool :=
+  let rd := (m.findDomain r.domain).name
+  m.rules.any fun rule => rule.updates.any fun u =>
+    u.targetName == r.name && u.freeRefs.any fun (nm, _) => signalDomain m nm != rd
+
 /-- Emit standard Synopsys `.sdc` timing & CDC false-path constraints for a multi-clock `HModule`. -/
 def emitSDCConstraints (m : HModule) (defaultPeriodNs : String := "10.0") : String := Id.run do
   let mut lines : Array String := #[
@@ -540,8 +588,10 @@ def emitSDCConstraints (m : HModule) (defaultPeriodNs : String := "10.0") : Stri
   if m.allDomains.length > 1 then
     let groups := m.allDomains.map fun d => s!"-group [get_clocks {d.clkName}]"
     lines := lines.push s!"set_clock_groups -asynchronous {String.intercalate " " groups}"
+  -- Only the asynchronous path INTO each first synchronizer stage is a false path;
+  -- stage1 -> stage2 (and later) paths stay fully timed.
   for r in m.regs do
-    if r.cdcSync && !r.name.endsWith "_s2" && !r.name.endsWith "_ff2" then
+    if r.cdcSync && isFirstSyncStage m r then
       lines := lines.push s!"set_false_path -to [get_pins -hier *{svIdent r.name}_reg*/D]"
   String.intercalate "\n" lines.toList ++ "\n"
 
@@ -556,12 +606,13 @@ def emitXDCConstraints (m : HModule) (defaultPeriodNs : String := "10.0") : Stri
   if m.allDomains.length > 1 then
     let groups := m.allDomains.map fun d => s!"-group [get_clocks {d.clkName}]"
     lines := lines.push s!"set_clock_groups -asynchronous {String.intercalate " " groups}"
+  -- ASYNC_REG on EVERY synchronizer stage; false path ONLY into the first stage's D pins
+  -- (the stage1 -> stage2 metastability-settling path must remain timed).
   for r in m.regs do
     if r.cdcSync then
-      lines := lines.push s!"set_property ASYNC_REG TRUE [get_cells -hier -filter \{NAME =~ *{svIdent r.name}*}]"
-      if !r.name.endsWith "_s2" && !r.name.endsWith "_ff2" then
+      lines := lines.push s!"set_property ASYNC_REG TRUE [get_cells -hier -filter \{NAME =~ *{svIdent r.name}_reg*}]"
+      if isFirstSyncStage m r then
         lines := lines.push s!"set_false_path -to [get_pins -hier *{svIdent r.name}_reg*/D]"
-      lines := lines.push s!"set_false_path -to [get_cells -hier -filter \{NAME =~ *{svIdent r.name}*}]"
   String.intercalate "\n" lines.toList ++ "\n"
 
 end LambdaHDL.Backend.Verilog

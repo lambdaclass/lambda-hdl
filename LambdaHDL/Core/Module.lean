@@ -173,6 +173,9 @@ structure BlackBoxInst where
   hasClock   : Bool := true
   inWires    : List SubInputWire
   outPorts   : List PortDecl
+  /-- Extra named clock pins `(blackboxPort, parentDomainName)`, e.g. `("CLK", "sys")` for a
+      Xilinx `URAM288`: emitted as FIRRTL `Clock` ports wired to that domain's clock. -/
+  clockPorts : List (String × String) := []
 
 /-- Output port assignment, tagged with its clock domain. -/
 structure OutAssign where
@@ -324,9 +327,23 @@ def stepRule (readEnv stateEnv : HEnv) (r : HRule) : HEnv :=
     r.updates.foldl (RegUpdate.apply readEnv) stateEnv
   else stateEnv
 
+/-- Number of combinational "boundary" nodes of a module whose values are produced outside the
+    in-order wire sweep: every `combLUT` read port plus every declared submodule output port.
+    Any acyclic dependency chain through such nodes has at most this many hops, so this many
+    settling rounds (plus one final round) reach the unique combinational fixpoint. -/
+def combPortCount (m : HModule) : Nat :=
+  (m.mems.map fun mem => match mem.kind with
+    | .combLUT  => mem.extraReads.length + 1
+    | .syncBRAM => 0).sum +
+  (m.submods.map fun sub => sub.outPorts.length).sum
+
 /-- Execute one clock cycle of a module (including combinational wires, explicit
     `syncBRAM`/`combLUT` memories with `rEn`, hierarchical submodule instances, and guarded atomic rules).
-    Returns `(nextState, outputEnv)`. -/
+    Combinational values are resolved in dependency order: one *settling round* sweeps the wires
+    (in declaration order), the `combLUT` read ports, and the child submodules; `combPortCount m`
+    settling rounds followed by a final round reach the exact combinational fixpoint for every
+    design accepted by `Check.checkDesign` (combLUT -> wire -> combLUT and
+    submodule -> wire -> submodule chains included). Returns `(nextState, outputEnv)`. -/
 def stepModule (fuel : Nat) (lookupMod : String → Option HModule)
     (m : HModule) (st : ModState) (inEnv : HEnv) : ModState × HEnv :=
   -- 1. Current registers + external inputs
@@ -342,24 +359,25 @@ def stepModule (fuel : Nat) (lookupMod : String → Option HModule)
         e.setBV (w := mem.dataWidth) s!"{mem.name}_{rp.suffix}_rdata"
           (BitVec.ofNat mem.dataWidth (getExtraLatch rt rp.suffix))) envA
     | .combLUT => env) env0
-  -- 3. First combinational pass over wires (wires feeding combLUTs / submodules)
-  let env2 := m.wires.foldl (fun env w =>
-    env.setVal (t := w.ty) w.name (w.expr.eval env)) env1
-  -- 4. Expose combLUT combinational read outputs (`<mem>_rdata` and `<mem>_<suffix>_rdata`)
-  let env3 := m.mems.foldl (fun env mem =>
-    match mem.kind with
-    | .combLUT =>
-      let depth := 2 ^ mem.addrWidth
-      let rAddr := (mem.rAddr.eval env).toNat % depth
-      let rVal  := (st.mems mem.name).data rAddr
-      let envA := env.setBV (w := mem.dataWidth) (mem.name ++ "_rdata") (BitVec.ofNat mem.dataWidth rVal)
-      mem.extraReads.foldl (fun e rp =>
-        let ra := (rp.rAddr.eval env).toNat % depth
-        let rv := (st.mems mem.name).data ra
-        e.setBV (w := mem.dataWidth) s!"{mem.name}_{rp.suffix}_rdata" (BitVec.ofNat mem.dataWidth rv)) envA
-    | .syncBRAM => env) env2
-  -- 5. Step child submodules hierarchically and bind `<inst>_<outPort>` into parent env
-  let (nextChildren, env4) : List (String × ModState) × HEnv :=
+  -- 3-5. One combinational settling round: wires, `combLUT` reads, then child submodules
+  let combRound : HEnv → List (String × ModState) × HEnv := fun envIn =>
+    -- 3. Combinational pass over wires
+    let env2 := m.wires.foldl (fun env w =>
+      env.setVal (t := w.ty) w.name (w.expr.eval env)) envIn
+    -- 4. Expose combLUT combinational read outputs (`<mem>_rdata` and `<mem>_<suffix>_rdata`)
+    let env3 := m.mems.foldl (fun env mem =>
+      match mem.kind with
+      | .combLUT =>
+        let depth := 2 ^ mem.addrWidth
+        let rAddr := (mem.rAddr.eval env).toNat % depth
+        let rVal  := (st.mems mem.name).data rAddr
+        let envA := env.setBV (w := mem.dataWidth) (mem.name ++ "_rdata") (BitVec.ofNat mem.dataWidth rVal)
+        mem.extraReads.foldl (fun e rp =>
+          let ra := (rp.rAddr.eval env).toNat % depth
+          let rv := (st.mems mem.name).data ra
+          e.setBV (w := mem.dataWidth) s!"{mem.name}_{rp.suffix}_rdata" (BitVec.ofNat mem.dataWidth rv)) envA
+      | .syncBRAM => env) env2
+    -- 5. Step child submodules hierarchically and bind `<inst>_<outPort>` into parent env
     match fuel with
     | 0 => (st.children, env3)
     | fuel' + 1 =>
@@ -375,7 +393,10 @@ def stepModule (fuel : Nat) (lookupMod : String → Option HModule)
             e.setVal (t := op.ty) (sub.instName ++ "_" ++ op.name) (childOut.lookup op.ty op.name)) env
           (accC ++ [(sub.instName, nextChildSt)], env')
         | none => (accC, env)) ([], env3)
-  -- 6. Second combinational pass over wires (wires reading combLUT / submodule outputs)
+  -- Settle combinational boundary nodes in dependency order, then run the final round
+  let envS := Nat.repeat (fun e => (combRound e).2) (combPortCount m) env1
+  let (nextChildren, env4) : List (String × ModState) × HEnv := combRound envS
+  -- 6. Final combinational pass over wires (wires reading combLUT / submodule outputs)
   let readEnv : HEnv := m.wires.foldl (fun (env : HEnv) (w : WireDecl) =>
     env.setVal (t := w.ty) w.name (w.expr.eval env)) env4
   -- 7. Evaluate module outputs
@@ -429,20 +450,23 @@ def stepModuleDomain (domName : String) (m : HModule) (st : ModState) (inEnv : H
         e.setBV (w := mem.dataWidth) s!"{mem.name}_{rp.suffix}_rdata"
           (BitVec.ofNat mem.dataWidth (getExtraLatch rt rp.suffix))) envA
     | .combLUT => env) env0
-  let env2 := m.wires.foldl (fun env w =>
-    env.setVal (t := w.ty) w.name (w.expr.eval env)) env1
-  let env3 := m.mems.foldl (fun env mem =>
-    match mem.kind with
-    | .combLUT =>
-      let depth := 2 ^ mem.addrWidth
-      let rAddr := (mem.rAddr.eval env).toNat % depth
-      let rVal  := (st.mems mem.name).data rAddr
-      let envA := env.setBV (w := mem.dataWidth) (mem.name ++ "_rdata") (BitVec.ofNat mem.dataWidth rVal)
-      mem.extraReads.foldl (fun e rp =>
-        let ra := (rp.rAddr.eval env).toNat % depth
-        let rv := (st.mems mem.name).data ra
-        e.setBV (w := mem.dataWidth) s!"{mem.name}_{rp.suffix}_rdata" (BitVec.ofNat mem.dataWidth rv)) envA
-    | .syncBRAM => env) env2
+  let combRound : HEnv → HEnv := fun envIn =>
+    let env2 := m.wires.foldl (fun env w =>
+      env.setVal (t := w.ty) w.name (w.expr.eval env)) envIn
+    m.mems.foldl (fun env mem =>
+      match mem.kind with
+      | .combLUT =>
+        let depth := 2 ^ mem.addrWidth
+        let rAddr := (mem.rAddr.eval env).toNat % depth
+        let rVal  := (st.mems mem.name).data rAddr
+        let envA := env.setBV (w := mem.dataWidth) (mem.name ++ "_rdata") (BitVec.ofNat mem.dataWidth rVal)
+        mem.extraReads.foldl (fun e rp =>
+          let ra := (rp.rAddr.eval env).toNat % depth
+          let rv := (st.mems mem.name).data ra
+          e.setBV (w := mem.dataWidth) s!"{mem.name}_{rp.suffix}_rdata" (BitVec.ofNat mem.dataWidth rv)) envA
+      | .syncBRAM => env) env2
+  -- Same dependency-ordered settling as `stepModule` (no submodules are stepped per-domain)
+  let env3 := combRound (Nat.repeat combRound (combPortCount m) env1)
   let readEnv := m.wires.foldl (fun env w =>
     env.setVal (t := w.ty) w.name (w.expr.eval env)) env3
   let outEnv := m.outputs.foldl (fun env o =>

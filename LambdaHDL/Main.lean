@@ -8,7 +8,12 @@ import LambdaHDL.StdLib
 import LambdaHDL.Examples.Showcase
 import LambdaHDL.Examples.CacheRefinement
 import LambdaHDL.Examples.AsyncFIFORefinement
+import LambdaHDL.Examples.AXIFunctional
 import LambdaHDL.Examples.ULX3STop
+import LambdaHDL.Examples.TinyTapeout
+import LambdaHDL.Examples.WideMulPipe
+import LambdaHDL.Examples.XilinxUltraScale
+import LambdaHDL.Examples.Regressions
 
 /-!
 # LambdaHDL v0.2 Hardware Generator & Reference Oracle (`lambda-hdl-gen`)
@@ -474,9 +479,18 @@ private def buildGoldenAndVCD (cacheTrace : List (HEnv × HEnv)) :
   ]
   (hdr, fifoEnvs, cacheEnvs, bmEnvs, dualPopped)
 
-def main : IO Unit := do
+private def writeSMT2 := LambdaHDL.Regress.writeSMT2
+
+def main (args : List String) : IO Unit := do
   let outDir : System.FilePath := "gen"
   IO.FS.createDirAll outDir
+  -- Self-test of fail-closed propagation: writing a REFUSED SMT2 script must exit nonzero.
+  if args.contains "--refusal-selftest" then
+    let refused := LambdaHDL.Backend.SMT2.emitBMC
+      { LambdaHDL.Regress.regSubChainTop with
+        asserts := [{ name := "t", cond := .litBit true, msg := "trivial" }] } 4
+    writeSMT2 (outDir / "regress" / "refusal_selftest.smt2") refused
+    return
 
   let designs : List HDesign := [
     pipelinedMAC4Design,
@@ -545,6 +559,16 @@ def main : IO Unit := do
   IO.println s!"[lambda-hdl-gen] [REFINEMENT PASS] AsyncFIFO4DualClk popped exact FIFO sequence {repr dualPopped}"
   IO.FS.writeFile (outDir / "golden_vectors.h") goldenHdr
   IO.FS.writeFile (outDir / "GuardedFIFO4.vcd") (LambdaHDL.Sim.VCD.dumpVCD guardedFIFO4Design fifoEnvs)
+  -- Reachability covers: one `<base>_<cover>.smt2` per `HCover`, listed in gen/covers.list
+  -- (`make bmc` requires every listed file to be `sat`).
+  let coverFiles ← IO.mkRef (#[] : Array String)
+  let emitCovers (m : HModule) (base : String) (depth : Nat) : IO Unit := do
+    if m.covers.isEmpty then
+      throw <| IO.userError s!"[lambda-hdl-gen] {base}: positive proof has no HCover reachability witness"
+    for c in m.covers do
+      let f := s!"{base}_{c.name}"
+      writeSMT2 (outDir / s!"{f}.smt2") (LambdaHDL.Backend.SMT2.emitCoverBMC m c.name depth)
+      coverFiles.modify (·.push f)
   -- Check & emit SoC Protocol IP: SplitToAXI4Bridge, AXI4LiteCSR, AXI4Mux4
   let skidMod := skidBuffer "SkidBuffer32" (.bv 32)
   let axi4Mod := LambdaHDL.Protocols.AXI4.splitToAXI4Bridge "SplitToAXI4Bridge"
@@ -603,12 +627,15 @@ def main : IO Unit := do
     | .ok () => pure ()
     IO.FS.writeFile (outDir / s!"{d.top}.fir") (LambdaHDL.Backend.FIRRTL.emitDesign d)
     IO.FS.writeFile (outDir / s!"{d.top}.sv")  (LambdaHDL.Backend.Verilog.emitDesign d)
-  IO.FS.writeFile (outDir / "GuardedFIFO8_bmc.smt2")   (LambdaHDL.Backend.SMT2.emitBMC fifo8Mod 16)
-  IO.FS.writeFile (outDir / "GuardedFIFO8_kind.smt2")  (LambdaHDL.Backend.SMT2.emitKInductionStep fifo8Mod 2)
-  IO.FS.writeFile (outDir / "GuardedFIFO16_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC fifo16Mod 16)
-  IO.FS.writeFile (outDir / "GuardedFIFO16_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep fifo16Mod 2)
-  IO.FS.writeFile (outDir / "SkidBuffer64_bmc.smt2")   (LambdaHDL.Backend.SMT2.emitBMC skid64Mod 16)
-  IO.FS.writeFile (outDir / "SkidBuffer64_kind.smt2")  (LambdaHDL.Backend.SMT2.emitKInductionStep skid64Mod 2)
+  writeSMT2 (outDir / "GuardedFIFO8_bmc.smt2")   (LambdaHDL.Backend.SMT2.emitBMC fifo8Mod 16)
+  writeSMT2 (outDir / "GuardedFIFO8_kind.smt2")  (LambdaHDL.Backend.SMT2.emitKInductionStep fifo8Mod 2)
+  writeSMT2 (outDir / "GuardedFIFO16_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC fifo16Mod 16)
+  writeSMT2 (outDir / "GuardedFIFO16_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep fifo16Mod 2)
+  writeSMT2 (outDir / "SkidBuffer64_bmc.smt2")   (LambdaHDL.Backend.SMT2.emitBMC skid64Mod 16)
+  writeSMT2 (outDir / "SkidBuffer64_kind.smt2")  (LambdaHDL.Backend.SMT2.emitKInductionStep skid64Mod 2)
+  emitCovers fifo8Mod "GuardedFIFO8" 12
+  emitCovers fifo16Mod "GuardedFIFO16" 20
+  emitCovers skid64Mod "SkidBuffer64" 6
   IO.println s!"[lambda-hdl-gen] AutoPipeline partitioned CombMACChain -> {autoPipedMod.name} (latency={apLat} cycles, regs={autoPipedMod.regs.length})"
 
   -- Auto-generate C header for AXI4-Lite GPU CSRs (zero RTL/SW address drift!)
@@ -616,19 +643,23 @@ def main : IO Unit := do
     (LambdaHDL.Protocols.AXI4Lite.emitCSRHeader "GPU_SOC_CSR_H" "GPU_CSR" LambdaHDL.Protocols.AXI4Lite.gpuSoCCSRs)
 
   -- Emit 11 Positive Z3 Formal Proofs (16-Cycle BMC + Unbounded k-Induction for ALL t >= 0!)
-  IO.FS.writeFile (outDir / "SkidBuffer32_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC skidMod 16)
-  IO.FS.writeFile (outDir / "SkidBuffer32_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep skidMod 2)
-  IO.FS.writeFile (outDir / "GuardedFIFO4_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC guardedFIFO4 16)
-  IO.FS.writeFile (outDir / "GuardedFIFO4_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep guardedFIFO4 2)
-  IO.FS.writeFile (outDir / "SplitToAXI4Bridge_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC axi4Mod 16)
-  IO.FS.writeFile (outDir / "SplitToAXI4Bridge_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep axi4Mod 1)
-  IO.FS.writeFile (outDir / "AXI4LiteCSR_bmc.smt2")        (LambdaHDL.Backend.SMT2.emitBMC axilMod 16)
-  IO.FS.writeFile (outDir / "AXI4LiteCSR_kind.smt2")       (LambdaHDL.Backend.SMT2.emitKInductionStep axilMod 1)
-  IO.FS.writeFile (outDir / "AXI4Mux4_bmc.smt2")           (LambdaHDL.Backend.SMT2.emitBMC mux4Mod 16)
-  IO.FS.writeFile (outDir / "AXI4Mux4_kind.smt2")          (LambdaHDL.Backend.SMT2.emitKInductionStep mux4Mod 1)
-  IO.FS.writeFile (outDir / "AXI4BurstDMA_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC burstMod 16)
-  IO.FS.writeFile (outDir / "AXI4BurstDMA_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep burstMod 1)
-  IO.FS.writeFile (outDir / "AsyncFIFO4_bmc.smt2")         (LambdaHDL.Backend.SMT2.emitBMC afifoMod 16)
+  writeSMT2 (outDir / "SkidBuffer32_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC skidMod 16)
+  writeSMT2 (outDir / "SkidBuffer32_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep skidMod 2)
+  writeSMT2 (outDir / "GuardedFIFO4_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC guardedFIFO4 16)
+  writeSMT2 (outDir / "GuardedFIFO4_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep guardedFIFO4 2)
+  writeSMT2 (outDir / "SplitToAXI4Bridge_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC axi4Mod 16)
+  writeSMT2 (outDir / "SplitToAXI4Bridge_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep axi4Mod 1)
+  writeSMT2 (outDir / "AXI4LiteCSR_bmc.smt2")        (LambdaHDL.Backend.SMT2.emitBMC axilMod 16)
+  writeSMT2 (outDir / "AXI4LiteCSR_kind.smt2")       (LambdaHDL.Backend.SMT2.emitKInductionStep axilMod 1)
+  writeSMT2 (outDir / "AXI4Mux4_bmc.smt2")           (LambdaHDL.Backend.SMT2.emitBMC mux4Mod 16)
+  writeSMT2 (outDir / "AXI4Mux4_kind.smt2")          (LambdaHDL.Backend.SMT2.emitKInductionStep mux4Mod 1)
+  writeSMT2 (outDir / "AXI4BurstDMA_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC burstMod 16)
+  writeSMT2 (outDir / "AXI4BurstDMA_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep burstMod 1)
+  writeSMT2 (outDir / "AsyncFIFO4_bmc.smt2")         (LambdaHDL.Backend.SMT2.emitBMC afifoMod 16)
+  emitCovers skidMod "SkidBuffer32" 6
+  emitCovers guardedFIFO4 "GuardedFIFO4" 8
+  emitCovers burstMod "AXI4BurstDMA" 12
+  emitCovers afifoMod "AsyncFIFO4" 12
 
   -- v0.14: AXIS, AXI4Crossbar2x2, UARTTx & SPIMaster Formal BMC + Unbounded k-Induction!
   let axisSkidMod  := LambdaHDL.Protocols.AXIS.axisSkid "AXISSkid32" 32
@@ -636,59 +667,63 @@ def main : IO Unit := do
   let xbar2x2Mod   := LambdaHDL.Protocols.AXI4Crossbar.axi4Crossbar2x2 "AXI4Crossbar2x2" 32
   let uartMod      := LambdaHDL.Protocols.Peripherals.uartTx "UARTTx" 4
   let spiMod       := LambdaHDL.Protocols.Peripherals.spiMaster "SPIMaster" 2
-  IO.FS.writeFile (outDir / "AXISSkid32_bmc.smt2")         (LambdaHDL.Backend.SMT2.emitBMC axisSkidMod 16)
-  IO.FS.writeFile (outDir / "AXISSkid32_kind.smt2")        (LambdaHDL.Backend.SMT2.emitKInductionStep axisSkidMod 2)
-  IO.FS.writeFile (outDir / "AXISWidthUp32to64_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC axisWidthMod 16)
-  IO.FS.writeFile (outDir / "AXISWidthUp32to64_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep axisWidthMod 1)
-  IO.FS.writeFile (outDir / "AXI4Crossbar2x2_bmc.smt2")    (LambdaHDL.Backend.SMT2.emitBMC xbar2x2Mod 12)
-  IO.FS.writeFile (outDir / "AXI4Crossbar2x2_kind.smt2")   (LambdaHDL.Backend.SMT2.emitKInductionStep xbar2x2Mod 1)
-  IO.FS.writeFile (outDir / "UARTTx_bmc.smt2")             (LambdaHDL.Backend.SMT2.emitBMC uartMod 16)
-  IO.FS.writeFile (outDir / "UARTTx_kind.smt2")            (LambdaHDL.Backend.SMT2.emitKInductionStep uartMod 1)
-  IO.FS.writeFile (outDir / "SPIMaster_bmc.smt2")          (LambdaHDL.Backend.SMT2.emitBMC spiMod 16)
-  IO.FS.writeFile (outDir / "SPIMaster_kind.smt2")         (LambdaHDL.Backend.SMT2.emitKInductionStep spiMod 1)
+  writeSMT2 (outDir / "AXISSkid32_bmc.smt2")         (LambdaHDL.Backend.SMT2.emitBMC axisSkidMod 16)
+  writeSMT2 (outDir / "AXISSkid32_kind.smt2")        (LambdaHDL.Backend.SMT2.emitKInductionStep axisSkidMod 2)
+  writeSMT2 (outDir / "AXISWidthUp32to64_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC axisWidthMod 16)
+  writeSMT2 (outDir / "AXISWidthUp32to64_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep axisWidthMod 1)
+  writeSMT2 (outDir / "AXI4Crossbar2x2_bmc.smt2")    (LambdaHDL.Backend.SMT2.emitBMC xbar2x2Mod 12)
+  writeSMT2 (outDir / "AXI4Crossbar2x2_kind.smt2")   (LambdaHDL.Backend.SMT2.emitKInductionStep xbar2x2Mod 1)
+  writeSMT2 (outDir / "UARTTx_bmc.smt2")             (LambdaHDL.Backend.SMT2.emitBMC uartMod 16)
+  writeSMT2 (outDir / "UARTTx_kind.smt2")            (LambdaHDL.Backend.SMT2.emitKInductionStep uartMod 1)
+  writeSMT2 (outDir / "SPIMaster_bmc.smt2")          (LambdaHDL.Backend.SMT2.emitBMC spiMod 16)
+  writeSMT2 (outDir / "SPIMaster_kind.smt2")         (LambdaHDL.Backend.SMT2.emitKInductionStep spiMod 1)
+  emitCovers axisSkidMod "AXISSkid32" 6
+  emitCovers uartMod "UARTTx" 48
+  emitCovers spiMod "SPIMaster" 40
   let buggyUart : HModule :=
     { uartMod with
       rules := uartMod.rules.map fun r =>
         if r.name == "rule_uart_shift" then { r with guard := .ref .bit "busy_r" } else r }
-  IO.FS.writeFile (outDir / "Mutant_UARTTx_bug_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC buggyUart 12)
+  writeSMT2 (outDir / "Mutant_UARTTx_bug_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC buggyUart 12)
 
   -- v0.15: SMT2 BRAM-Array BMC + HCover Reachability + Z3 Spacer IC3/PDR CHC + Lean<->SMT2 Oracles!
   let cacheMod := LambdaHDL.Protocols.Cache.directMappedCache16 "DirectMappedCache16"
-  IO.FS.writeFile (outDir / "DirectMappedCache16_bmc.smt2")        (LambdaHDL.Backend.SMT2.emitBMC cacheMod 12)
-  IO.FS.writeFile (outDir / "DirectMappedCache16_cover_hit.smt2")  (LambdaHDL.Backend.SMT2.emitCoverBMC cacheMod "cover_cache_hit" 10)
-  IO.FS.writeFile (outDir / "DirectMappedCache16_cover_miss.smt2") (LambdaHDL.Backend.SMT2.emitCoverBMC cacheMod "cover_cache_miss_refill" 10)
+  writeSMT2 (outDir / "DirectMappedCache16_bmc.smt2")        (LambdaHDL.Backend.SMT2.emitBMC cacheMod 12)
+  writeSMT2 (outDir / "DirectMappedCache16_cover_hit.smt2")  (LambdaHDL.Backend.SMT2.emitCoverBMC cacheMod "cover_cache_hit" 10)
+  writeSMT2 (outDir / "DirectMappedCache16_cover_miss.smt2") (LambdaHDL.Backend.SMT2.emitCoverBMC cacheMod "cover_cache_miss_refill" 10)
+  coverFiles.modify (·.append #["DirectMappedCache16_cover_hit", "DirectMappedCache16_cover_miss"])
   let (cacheProof, probes) := CacheRefinement.proofHarness cacheMod
-  IO.FS.writeFile (outDir / "DirectMappedCache16_refine_base.smt2")
+  writeSMT2 (outDir / "DirectMappedCache16_refine_base.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC cacheProof 1 probes)
-  IO.FS.writeFile (outDir / "DirectMappedCache16_refine_kind.smt2")
+  writeSMT2 (outDir / "DirectMappedCache16_refine_kind.smt2")
     (LambdaHDL.Backend.SMT2.emitKInductionStep cacheProof 1 probes)
   let bypassStore := { cacheMod with rules := cacheMod.rules.map fun rule =>
     if rule.name == "rule_lookup_write" then
       { rule with updates := [RegUpdate.setReg "cache_fsm" (.bv 2) (.litBV 3#2)] }
     else rule }
   let (buggyCacheProof, buggyProbes) := CacheRefinement.proofHarness bypassStore
-  IO.FS.writeFile (outDir / "Mutant_CacheStoreWithoutWrite.smt2")
+  writeSMT2 (outDir / "Mutant_CacheStoreWithoutWrite.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC buggyCacheProof 3 buggyProbes)
 
   -- Z3 Spacer (IC3/PDR) Automatic Unbounded Invariant Synthesis (sat = SAFE for ALL t >= 0!)
-  IO.FS.writeFile (outDir / "Spacer_SkidBuffer32_chc.smt2")  (LambdaHDL.Backend.SMT2.emitCHC skidMod)
-  IO.FS.writeFile (outDir / "Spacer_GuardedFIFO4_chc.smt2")  (LambdaHDL.Backend.SMT2.emitCHC guardedFIFO4)
-  IO.FS.writeFile (outDir / "Spacer_UARTTx_chc.smt2")        (LambdaHDL.Backend.SMT2.emitCHC uartMod)
+  writeSMT2 (outDir / "Spacer_SkidBuffer32_chc.smt2")  (LambdaHDL.Backend.SMT2.emitCHC skidMod)
+  writeSMT2 (outDir / "Spacer_GuardedFIFO4_chc.smt2")  (LambdaHDL.Backend.SMT2.emitCHC guardedFIFO4)
+  writeSMT2 (outDir / "Spacer_UARTTx_chc.smt2")        (LambdaHDL.Backend.SMT2.emitCHC uartMod)
   let buggySkidForChc : HModule :=
     { skidMod with
       rules := skidMod.rules.map fun r =>
         if r.name == "rule_capture_skid" then { r with guard := .litBit true } else r }
-  IO.FS.writeFile (outDir / "Mutant_Spacer_SkidBuffer32_bug_chc.smt2") (LambdaHDL.Backend.SMT2.emitCHC buggySkidForChc)
+  writeSMT2 (outDir / "Mutant_Spacer_SkidBuffer32_bug_chc.smt2") (LambdaHDL.Backend.SMT2.emitCHC buggySkidForChc)
 
   -- Lean <-> SMT2 Differential Semantics Oracles (registers, wires, rules, syncBRAM, wStrb!)
   let fifoOutsForDiff  := runModule guardedFIFO4 fifoEnvs
   let cacheOutsForDiff := runModule cacheMod cacheEnvs
   let bmOutsForDiff    := runModule byteMaskBRAM256 bmEnvs
-  IO.FS.writeFile (outDir / "DiffOracle_GuardedFIFO4.smt2")
+  writeSMT2 (outDir / "DiffOracle_GuardedFIFO4.smt2")
     (LambdaHDL.Backend.SMT2.emitTraceEquivCheck guardedFIFO4 fifoEnvs fifoOutsForDiff)
-  IO.FS.writeFile (outDir / "DiffOracle_DirectMappedCache16.smt2")
+  writeSMT2 (outDir / "DiffOracle_DirectMappedCache16.smt2")
     (LambdaHDL.Backend.SMT2.emitTraceEquivCheck cacheMod cacheEnvs cacheOutsForDiff)
-  IO.FS.writeFile (outDir / "DiffOracle_ByteMaskBRAM256.smt2")
+  writeSMT2 (outDir / "DiffOracle_ByteMaskBRAM256.smt2")
     (LambdaHDL.Backend.SMT2.emitTraceEquivCheck byteMaskBRAM256 bmEnvs bmOutsForDiff)
 
   -- v0.12: Hierarchical Multi-Module SMT2 + Typed SubMod Handles + Assume-Guarantee Contracts + Verified DCE
@@ -702,24 +737,26 @@ def main : IO Unit := do
       let r1 ← LambdaHDL.Builder.inputBit "out1_ready"
       -- Compile-time checked port bindings & output lookups via TypedSubMod!
       let u0 ← LambdaHDL.Builder.submodTyped "u_s0" skidMod [
-        LambdaHDL.Builder.SubInputWire.bind skidMod "in_valid" v0 (by decide),
-        LambdaHDL.Builder.SubInputWire.bind skidMod "in_data" d0 (by decide),
-        LambdaHDL.Builder.SubInputWire.bind skidMod "out_ready" r0 (by decide)
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_valid" v0 (by typed_submod_check),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_data" d0 (by typed_submod_check),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "out_ready" r0 (by typed_submod_check)
       ]
       let u1 ← LambdaHDL.Builder.submodTyped "u_s1" skidMod [
-        LambdaHDL.Builder.SubInputWire.bind skidMod "in_valid" v1 (by decide),
-        LambdaHDL.Builder.SubInputWire.bind skidMod "in_data" d1 (by decide),
-        LambdaHDL.Builder.SubInputWire.bind skidMod "out_ready" r1 (by decide)
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_valid" v1 (by typed_submod_check),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_data" d1 (by typed_submod_check),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "out_ready" r1 (by typed_submod_check)
       ]
-      let ov0 := u0.out "out_valid" .bit (by decide)
-      let ov1 := u1.out "out_valid" .bit (by decide)
-      let ir0 := u0.out "in_ready" .bit (by decide)
-      let ir1 := u1.out "in_ready" .bit (by decide)
+      let ov0 := u0.out "out_valid" .bit (by typed_submod_check)
+      let ov1 := u1.out "out_valid" .bit (by typed_submod_check)
+      let ir0 := u0.out "in_ready" .bit (by typed_submod_check)
+      let ir1 := u1.out "in_ready" .bit (by typed_submod_check)
       let anyV ← LambdaHDL.Builder.wire "any_valid" (ov0 ||| ov1)
       -- Joint hierarchical property: whenever either channel is backpressured (`!in_ready`), it MUST have valid data!
       LambdaHDL.Builder.assertProp "dual_skid_liveness"
         ((.bOr ir0 ov0) &&& (.bOr ir1 ov1))
         "DualSkidTop: stalled channel must hold valid output"
+      LambdaHDL.Builder.coverProp "cover_both_channels_stalled" ((~~~ir0) &&& (~~~ir1))
+        "Both skid buffers full at once (antecedent of dual_skid_liveness)"
       LambdaHDL.Builder.output "any_valid_out" anyV
       LambdaHDL.Builder.output "out0_valid" ov0
       LambdaHDL.Builder.output "out1_valid" ov1
@@ -731,8 +768,11 @@ def main : IO Unit := do
   | .ok () => pure ()
   IO.FS.writeFile (outDir / "DualSkidTop.fir") (LambdaHDL.Backend.FIRRTL.emitDesign dualSkidDesign)
   IO.FS.writeFile (outDir / "DualSkidTop.sv")  (LambdaHDL.Backend.Verilog.emitDesign dualSkidDesign)
-  IO.FS.writeFile (outDir / "DualSkidTop_hier_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitDesignBMC dualSkidDesign 8)
-  IO.FS.writeFile (outDir / "DualSkidTop_hier_kind.smt2") (LambdaHDL.Backend.SMT2.emitDesignKInductionStep dualSkidDesign 2)
+  writeSMT2 (outDir / "DualSkidTop_hier_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitDesignBMC dualSkidDesign 8)
+  writeSMT2 (outDir / "DualSkidTop_hier_kind.smt2") (LambdaHDL.Backend.SMT2.emitDesignKInductionStep dualSkidDesign 2)
+  writeSMT2 (outDir / "DualSkidTop_cover_both_channels_stalled.smt2")
+    (LambdaHDL.Backend.SMT2.emitDesignCoverBMC dualSkidDesign "cover_both_channels_stalled" 6)
+  coverFiles.modify (·.push "DualSkidTop_cover_both_channels_stalled")
 
   -- Assume-Guarantee Contract module (`HAssume` + `HAssert`) & Compositional k-Induction
   let contractGate : HModule :=
@@ -752,32 +792,71 @@ def main : IO Unit := do
       LambdaHDL.Builder.assertProp "last_addr_bounded"
         ((~~~lastV.val) ||| (.bvUlt lastA.val (.litBV 16#8)))
         "Latched address must remain < 16"
+      LambdaHDL.Builder.coverProp "cover_gate_latched_max" (lastV.val &&& HExpr.bvEq lastA.val (.litBV 15#8))
+        "The largest legal address is latched"
       LambdaHDL.Builder.output "out_valid" lastV.val
       LambdaHDL.Builder.output "out_addr" lastA.val
-  let contractWrap : HModule :=
+  -- `ContractGate`'s guarantee stated over its interface (outputs), so a parent can use it.
+  -- `gateIface` is the contract view used by the compositional query; `gateProof` adds wires
+  -- named like the outputs so the flat BMC / k-induction prove that guarantee on the child itself.
+  let gateGuarantee : HAssert :=
+    { name := "out_addr_bounded"
+      cond := (~~~(.ref .bit "out_valid")) ||| (.bvUlt (.ref (.bv 8) "out_addr") (.litBV 16#8))
+      msg := "Guarantee: out_valid -> out_addr < 16" }
+  let gateIface : HModule := { contractGate with asserts := contractGate.asserts.append [gateGuarantee] }
+  let gateProof : HModule :=
+    { gateIface with wires := gateIface.wires.append (contractGate.outputs.map fun o =>
+        ({ name := o.name, ty := o.ty, expr := o.expr, domain := o.domain } : WireDecl)) }
+  let contractWrapWith (child : HModule) (masked : Bool) : HModule :=
     LambdaHDL.Builder.buildModule "ContractWrap" do
       let en ← LambdaHDL.Builder.inputBit "en"
       let rawIdx ← LambdaHDL.Builder.inputBV "raw_idx" 8
       -- Mask input to [0..15] to discharge child `ContractGate`'s `HAssume`!
-      let safeIdx ← LambdaHDL.Builder.wire "safe_idx" (rawIdx &&& .litBV 15#8)
-      let uG ← LambdaHDL.Builder.submodTyped "u_gate" contractGate [
-        LambdaHDL.Builder.SubInputWire.bind contractGate "req_valid" en (by decide),
-        LambdaHDL.Builder.SubInputWire.bind contractGate "req_addr" safeIdx (by decide)
+      let safeIdx ← LambdaHDL.Builder.wire "safe_idx" (if masked then rawIdx &&& .litBV 15#8 else rawIdx)
+      let uG ← LambdaHDL.Builder.submod "u_gate" child [
+        { portName := "req_valid", ty := .bit, expr := en },
+        { portName := "req_addr", ty := .bv 8, expr := safeIdx }
       ]
-      LambdaHDL.Builder.output "out_valid" (uG.out "out_valid" .bit (by decide))
-      LambdaHDL.Builder.output "out_addr"  (uG.out "out_addr" (.bv 8) (by decide))
+      let gV := uG.out "out_valid" .bit
+      let gA := uG.out "out_addr" (.bv 8)
+      -- Parent state: the high-water mark of the addresses the gate has reported. Its bound
+      -- follows only from the child's guarantee (out_valid -> out_addr < 16) plus induction.
+      let maxA ← LambdaHDL.Builder.reg (ty := .bv 8) "max_addr_r" 0#8
+      LambdaHDL.Builder.whenRule "rule_track_max" (gV &&& .bvUlt maxA.val gA) do
+        LambdaHDL.Builder.assign maxA gA
+      LambdaHDL.Builder.assertProp "max_addr_bounded" (.bvUlt maxA.val (.litBV 16#8))
+        "Parent: the largest address seen from the gate stays < 16"
+      LambdaHDL.Builder.coverProp "cover_max_addr_15" (HExpr.bvEq maxA.val (.litBV 15#8))
+        "The high-water mark reaches the largest legal address"
+      LambdaHDL.Builder.output "out_valid" gV
+      LambdaHDL.Builder.output "out_addr"  gA
+      LambdaHDL.Builder.output "max_addr"  maxA.val
+  let contractWrap := contractWrapWith contractGate true
   let contractDesign : HDesign := { top := "ContractWrap", modules := [contractGate, contractWrap] }
+  let contractCompDesign : HDesign :=
+    { top := "ContractWrap", modules := [gateIface, contractWrapWith gateIface true] }
   match LambdaHDL.Check.checkDesign contractDesign with
   | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for ContractWrap: {err}"
   | .ok () => pure ()
   IO.FS.writeFile (outDir / "ContractGate.fir") (LambdaHDL.Backend.FIRRTL.emitSingleModule contractGate)
   IO.FS.writeFile (outDir / "ContractGate.sv")  (LambdaHDL.Backend.Verilog.emitSingleModule contractGate)
-  IO.FS.writeFile (outDir / "ContractGate_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC contractGate 12)
-  IO.FS.writeFile (outDir / "ContractGate_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep contractGate 1)
-  IO.FS.writeFile (outDir / "ContractWrap_comp_base.smt2")
-    (LambdaHDL.Backend.SMT2.emitCompositionalBMC contractDesign 1)
-  IO.FS.writeFile (outDir / "ContractWrap_comp_kind.smt2")
+  writeSMT2 (outDir / "ContractGate_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC gateProof 12)
+  writeSMT2 (outDir / "ContractGate_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep gateProof 1)
+  emitCovers gateProof "ContractGate" 6
+  writeSMT2 (outDir / "ContractWrap_comp_base.smt2")
+    (LambdaHDL.Backend.SMT2.emitCompositionalBMC contractCompDesign 4)
+  writeSMT2 (outDir / "ContractWrap_comp_kind.smt2")
+    (LambdaHDL.Backend.SMT2.emitCompositionalKInduction contractCompDesign 1)
+  writeSMT2 (outDir / "ContractWrap_cover_max_addr_15.smt2")
+    (LambdaHDL.Backend.SMT2.emitDesignCoverBMC contractDesign "cover_max_addr_15" 4)
+  coverFiles.modify (·.push "ContractWrap_cover_max_addr_15")
+  -- Without the child's guarantee the parent property is not provable (the guarantee is used).
+  writeSMT2 (outDir / "Mutant_ContractWrap_noguarantee_comp_kind.smt2")
     (LambdaHDL.Backend.SMT2.emitCompositionalKInduction contractDesign 1)
+  -- Without the mask the parent violates the child's assumption (the obligation is checked).
+  writeSMT2 (outDir / "Mutant_ContractWrap_unmasked_comp_base.smt2")
+    (LambdaHDL.Backend.SMT2.emitCompositionalBMC
+      { top := "ContractWrap", modules := [gateIface, contractWrapWith gateIface false] } 1)
   -- The child guarantee entails its assumption and must not exclude a violating trace.
   let requiresValid := LambdaHDL.Builder.buildModule "RequiresValid" do
     let valid ← LambdaHDL.Builder.inputBit "valid"
@@ -788,30 +867,40 @@ def main : IO Unit := do
     LambdaHDL.Builder.whenRule "advance" (.litBit true) do
       LambdaHDL.Builder.assign valid (.litBit next)
     let _ ← LambdaHDL.Builder.submodTyped "u_required" requiresValid [
-      LambdaHDL.Builder.SubInputWire.bind requiresValid "valid" valid.val (by decide)]
+      LambdaHDL.Builder.SubInputWire.bind requiresValid "valid" valid.val (by typed_submod_check)]
     pure ()
   let wrapperDesign (initial next : Bool) : HDesign :=
     { top := "ValidWrapper", modules := [requiresValid, validWrapper initial next] }
-  IO.FS.writeFile (outDir / "Mutant_ContractBreakNext_comp_kind.smt2")
+  writeSMT2 (outDir / "Mutant_ContractBreakNext_comp_kind.smt2")
     (LambdaHDL.Backend.SMT2.emitCompositionalKInduction (wrapperDesign true false) 1)
-  IO.FS.writeFile (outDir / "Mutant_ContractBreakAtReset_comp_base.smt2")
+  writeSMT2 (outDir / "Mutant_ContractBreakAtReset_comp_base.smt2")
     (LambdaHDL.Backend.SMT2.emitCompositionalBMC (wrapperDesign false true) 2)
   -- Non-vacuity mutant: dropping `HAssume` from `ContractGate` MUST fail (`sat`)!
   let noAssumeGate : HModule := { contractGate with assumes := [] }
-  IO.FS.writeFile (outDir / "Mutant_ContractGate_noassume_bmc.smt2")
+  writeSMT2 (outDir / "Mutant_ContractGate_noassume_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC noAssumeGate 4)
 
   -- Emit 3 Positive Z3 Combinational Equivalence Checks (CEC: ALL 2^N inputs!)
+  -- `stepModule_cseModule_eq_of_safeB` applies to this module: fail generation if it does not.
+  if !LambdaHDL.CSEModule.cseModuleSafeB (vecMACCore 4) then
+    throw <| IO.userError "[lambda-hdl-gen] VecMACCore violates the cseModule theorem hypotheses"
   let cseMod := LambdaHDL.DAG.cseModule (vecMACCore 4)
   match LambdaHDL.Check.checkModule cseMod with
   | .error e => throw <| IO.userError s!"[lambda-hdl-gen] DAG CSE check failed: {e}"
   | .ok () => pure ()
-  IO.FS.writeFile (outDir / "CEC_VecMACCore_cse.smt2")
+  writeSMT2 (outDir / "CEC_VecMACCore_cse.smt2")
     (LambdaHDL.Backend.SMT2.emitModuleEquivCEC "VecMACCore_vs_DAG_CSE" (vecMACCore 4) cseMod "dot_out")
   let arbIn : List PortDecl := [{ name := "req", ty := .bv 4 }, { name := "rr", ty := .bv 2 }]
   let arbE := rrArb4Expr (.ref (.bv 4) "req") (.ref (.bv 2) "rr")
-  IO.FS.writeFile (outDir / "CEC_RRArb4_opt.smt2")
-    (LambdaHDL.Backend.SMT2.emitExprEquivCEC "RRArb4_vs_opt" arbIn arbE arbE.opt)
+  -- `opt` leaves `rrArb4Expr` itself unchanged, so CEC-ing it against `arbE.opt` would compare an
+  -- expression with itself. Wrap it in identities and a constant-condition mux that `opt` must
+  -- rewrite, and fail generation if it does not (otherwise the CEC below would be vacuous).
+  let arbFodder : HExpr (.bv 2) :=
+    .mux (.litBit true) (((arbE + .litBV 0#2) ^^^ .litBV 0#2) * .litBV 1#2) (arbE + .litBV 1#2)
+  if LambdaHDL.DAG.structEq arbFodder arbFodder.opt then
+    throw <| IO.userError "[lambda-hdl-gen] CEC_RRArb4_opt would be vacuous: opt did not rewrite the input"
+  writeSMT2 (outDir / "CEC_RRArb4_opt.smt2")
+    (LambdaHDL.Backend.SMT2.emitExprEquivCEC "RRArb4_vs_opt" arbIn arbFodder arbFodder.opt)
   -- Verified DCE pass test: add dead wires and confirm `dceModule` eliminates them + Z3 CEC proves equivalence!
   let deadWireMod : HModule :=
     LambdaHDL.Builder.buildModule "DeadWireDemo" do
@@ -824,8 +913,21 @@ def main : IO Unit := do
   let dceCleaned := LambdaHDL.DCE.dceModule deadWireMod
   if dceCleaned.wires.length != 1 then
     throw <| IO.userError s!"[lambda-hdl-gen] DCE expected 1 live wire, got {dceCleaned.wires.length}"
-  IO.FS.writeFile (outDir / "CEC_DeadWire_dce.smt2")
+  writeSMT2 (outDir / "CEC_DeadWire_dce.smt2")
     (LambdaHDL.Backend.SMT2.emitModuleEquivCEC "DeadWireDemo_vs_DCE" deadWireMod dceCleaned "out")
+  -- Non-vacuity for the DCE CEC: corrupting the one live wire MUST make it `sat`.
+  let dceBroken : HModule :=
+    { dceCleaned with
+      wires := dceCleaned.wires.map fun w =>
+        if w.name == "live_xor" then
+          { name := w.name, ty := .bv 32, domain := w.domain,
+            expr := (.ref (.bv 32) "x" &&& .ref (.bv 32) "y") }
+        else w }
+  writeSMT2 (outDir / "Mutant_CEC_DeadWire_dce.smt2")
+    (LambdaHDL.Backend.SMT2.emitModuleEquivCEC "DeadWireDemo_vs_brokenDCE" deadWireMod dceBroken "out")
+  -- Non-vacuity for the opt CEC: a wrong "optimized" expression MUST make it `sat`.
+  writeSMT2 (outDir / "Mutant_CEC_RRArb4_opt.smt2")
+    (LambdaHDL.Backend.SMT2.emitExprEquivCEC "RRArb4_vs_wrong_opt" arbIn arbFodder (arbE + .litBV 1#2))
 
   -- Emit 6 Non-Vacuity Mutant Bug-Rejection Checks (Z3 MUST return `sat`!) + Live CEX->VCD!
   let buggySkid : HModule :=
@@ -833,23 +935,23 @@ def main : IO Unit := do
       rules := skidMod.rules.map fun r =>
         if r.name == "rule_capture_skid" then { r with guard := .litBit true } else r }
   let buggyDualDesign : HDesign := { top := "DualSkidTop", modules := [buggySkid, dualSkidTop] }
-  IO.FS.writeFile (outDir / "Mutant_DualSkidTop_hier_bmc.smt2")
+  writeSMT2 (outDir / "Mutant_DualSkidTop_hier_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitDesignBMC buggyDualDesign 4)
-  IO.FS.writeFile (outDir / "Mutant_SkidBuffer32_bug_bmc.smt2")
+  writeSMT2 (outDir / "Mutant_SkidBuffer32_bug_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitBMCWithModel buggySkid 4)
   let buggyAxi4 : HModule :=
     { axi4Mod with
       rules := axi4Mod.rules.map fun r =>
         if r.name == "rule_ar_clear" then { r with guard := .ref .bit "ar_valid_r" } else r }
-  IO.FS.writeFile (outDir / "Mutant_AXI4Bridge_bug_bmc.smt2")
+  writeSMT2 (outDir / "Mutant_AXI4Bridge_bug_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC buggyAxi4 4)
   let buggyBurst : HModule :=
     { burstMod with
       rules := burstMod.rules.map fun r =>
         if r.name == "rule_ar_handshake" then { r with guard := .ref .bit "ar_valid_r" } else r }
-  IO.FS.writeFile (outDir / "Mutant_AXI4BurstDMA_bug_bmc.smt2")
+  writeSMT2 (outDir / "Mutant_AXI4BurstDMA_bug_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC buggyBurst 4)
-  IO.FS.writeFile (outDir / "Mutant_CEC_bug.smt2")
+  writeSMT2 (outDir / "Mutant_CEC_bug.smt2")
     (LambdaHDL.Backend.SMT2.emitExprEquivCEC "CEC_1bit_bug" arbIn arbE (arbE ^^^ .litBV 1#2))
 
   -- Also exercise Z3 CEX -> VCD dumper on a synthetic sat trace (and live z3 run in Makefile!)
@@ -916,7 +1018,7 @@ def main : IO Unit := do
         LambdaHDL.Builder.assign flag (HExpr.bvEq rdata (.litBV 0#8))
       LambdaHDL.Builder.assertProp "not_flag" (~~~flag.val) "Flag must never become true (FALSE at cycle 2!)"
       LambdaHDL.Builder.output "out" flag.val
-  IO.FS.writeFile (outDir / "Mutant_WritableInitRAM_kind.smt2")
+  writeSMT2 (outDir / "Mutant_WritableInitRAM_kind.smt2")
     (LambdaHDL.Backend.SMT2.emitKInductionStep writableInitRamMod 1)
 
   -- 5. SMT2 Prefix-Scoped BMC Assumption Erasure Regression (cycle-0 fail + cycle-1 impossible assume -> MUST return sat!)
@@ -928,7 +1030,7 @@ def main : IO Unit := do
       LambdaHDL.Builder.assumeProp "impossible_at_t1" (~~~cyc1.val) "Becomes false at cycle 1"
       LambdaHDL.Builder.assertProp "false_at_t0" (.litBit false) "Immediately false at cycle 0!"
       LambdaHDL.Builder.output "out" cyc1.val
-  IO.FS.writeFile (outDir / "Mutant_BMCPrefixErase_bmc.smt2")
+  writeSMT2 (outDir / "Mutant_BMCPrefixErase_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC bmcPrefixEraseMod 2)
 
   -- 6. SMT2 Hierarchical Child-Assume Circularity Regression (parent drives p=false, child assumes p -> MUST return sat!)
@@ -941,11 +1043,11 @@ def main : IO Unit := do
   let hierParentBad : HModule :=
     LambdaHDL.Builder.buildModule "HierParentBad" do
       let u ← LambdaHDL.Builder.submodTyped "u_c" hierChildMod [
-        LambdaHDL.Builder.SubInputWire.bind hierChildMod "p" (.litBit false) (by decide)
+        LambdaHDL.Builder.SubInputWire.bind hierChildMod "p" (.litBit false) (by typed_submod_check)
       ]
       LambdaHDL.Builder.assertProp "always_bad" (.litBit false) "Must fail!"
-      LambdaHDL.Builder.output "y" (u.out "q" .bit (by decide))
-  IO.FS.writeFile (outDir / "Mutant_HierChildAssume_bmc.smt2")
+      LambdaHDL.Builder.output "y" (u.out "q" .bit (by typed_submod_check))
+  writeSMT2 (outDir / "Mutant_HierChildAssume_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitDesignBMC { top := "HierParentBad", modules := [hierChildMod, hierParentBad] } 2)
 
   -- 7. SMT2 Bitvector Shift/Slice/VecMod Edge-Case Differential Oracle (MUST return unsat!)
@@ -965,7 +1067,7 @@ def main : IO Unit := do
     HEnv.empty |>.setBV "a" 3#2 |>.setBV "sh" 1#3 |>.setBV "w" 0b1101#4 |>.setBV "ix" 5#3
   ]
   let edgeOuts := runModule bvVecEdgeMod edgeInvs
-  IO.FS.writeFile (outDir / "DiffOracle_BVVecEdge.smt2")
+  writeSMT2 (outDir / "DiffOracle_BVVecEdge.smt2")
     (LambdaHDL.Backend.SMT2.emitTraceEquivCheck bvVecEdgeMod edgeInvs edgeOuts)
 
   -- 8. Stateless CHC Spacer Regression (MUST return sat with zero stderr/errors!)
@@ -974,7 +1076,7 @@ def main : IO Unit := do
       let x ← LambdaHDL.Builder.inputBit "x"
       LambdaHDL.Builder.assertProp "taut" (x ||| ~~~x) "Tautology"
       LambdaHDL.Builder.output "y" x
-  IO.FS.writeFile (outDir / "Spacer_Stateless_chc.smt2")
+  writeSMT2 (outDir / "Spacer_Stateless_chc.smt2")
     (LambdaHDL.Backend.SMT2.emitCHC statelessChcMod)
 
   -- 9. CppSim WideBV sext(65->70), wide shift, & 128-bit BRAM regression
@@ -998,20 +1100,110 @@ def main : IO Unit := do
   if (ulxLastLed &&& 0xF6) != 0xA6 then
     throw <| IO.userError s!"[lambda-hdl-gen] ULX3SDemoSoC on-board BIST FAILED: led=0x{Nat.toDigits 16 ulxLastLed |> String.ofList}, expected (led & 0xF6) == 0xA6!"
   IO.println s!"[lambda-hdl-gen] [ULX3S BIST PASS] ULX3SDemoSoC verified DirectMappedCache16 write->hit readback 0xCAFE005A (led=0x{Nat.toDigits 16 ulxLastLed |> String.ofList})"
+  -- Wide wire-DAG typed-submodule stress regression (kernel-checked `submodTyped` on a 2143-wire child)
+  let mulD := LambdaHDL.Examples.WideMulPipe.mulPipeTop32Design
+  match LambdaHDL.Check.checkDesign mulD with
+  | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for MulPipeTop32: {err}"
+  | .ok () => pure ()
+  if LambdaHDL.Examples.WideMulPipe.mulPipe32.wires.length < 2000 then
+    throw <| IO.userError "[lambda-hdl-gen] MulPipe32 stress child unexpectedly small (< 2000 wires)!"
+  match LambdaHDL.Examples.WideMulPipe.selfTest with
+  | .error err => throw <| IO.userError s!"[lambda-hdl-gen] {err}"
+  | .ok () => IO.println s!"[lambda-hdl-gen] [WIDE TYPED SUBMOD PASS] MulPipeTop32 ({LambdaHDL.Examples.WideMulPipe.mulPipe32.wires.length}-wire child, kernel-checked ports) computes x*y after {LambdaHDL.Examples.WideMulPipe.mulPipeLatency 32} cycles"
+  IO.FS.writeFile (outDir / "MulPipeTop32.fir") (LambdaHDL.Backend.FIRRTL.emitDesign mulD)
+  IO.FS.writeFile (outDir / "MulPipeTop32.sv")  (LambdaHDL.Backend.Verilog.emitDesign mulD)
+  -- Xilinx UltraScale+ primitives (URAM288 / RAMB36E2 / DSP48E2 / HBM IP) + CDC-aware XDC timing
+  let xSpecs := LambdaHDL.Protocols.Xilinx.unisimSpecs ++ [LambdaHDL.Examples.XilinxUltraScale.hbmDemoSpec]
+  for d in LambdaHDL.Examples.XilinxUltraScale.designs do
+    match LambdaHDL.Check.checkDesign d with
+    | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for {d.top}: {err}"
+    | .ok () => pure ()
+    for m in d.modules do
+      match LambdaHDL.Protocols.Xilinx.checkPrimInstances xSpecs m with
+      | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Xilinx primitive check FAILED: {err}"
+      | .ok () => pure ()
+    IO.FS.writeFile (outDir / s!"{d.top}.fir") (LambdaHDL.Backend.FIRRTL.emitDesign d)
+    IO.FS.writeFile (outDir / s!"{d.top}.sv")  (LambdaHDL.Backend.Verilog.emitDesign d)
+  -- Non-vacuity: an instance with a dropped pin / a widened pin MUST be rejected
+  let uramM := LambdaHDL.Examples.XilinxUltraScale.uramScratchpad
+  let mutBBs := uramM.blackboxes.map fun bb => { bb with inWires := bb.inWires.drop 1 }
+  match LambdaHDL.Protocols.Xilinx.checkPrimInstances xSpecs { uramM with blackboxes := mutBBs } with
+  | .ok () => throw <| IO.userError "[lambda-hdl-gen] Xilinx primitive checker FAILED to reject an undriven URAM288 pin!"
+  | .error err => IO.println s!"[lambda-hdl-gen] [XILINX PRIM NEG PASS] {err}"
+  for (stem, xdc) in LambdaHDL.Examples.XilinxUltraScale.xdcFiles do
+    IO.FS.writeFile (outDir / s!"{stem}.xdc") xdc
+  IO.FS.writeFile (outDir / "xilinx_prims.txt")
+    (String.join (LambdaHDL.Protocols.Xilinx.unisimSpecs.map LambdaHDL.Protocols.Xilinx.PrimSpec.pinListText))
+  IO.FS.writeFile (outDir / "hbm_0_stub.v") LambdaHDL.Examples.XilinxUltraScale.hbmDemoSpec.emitStubVerilog
   let asyncRefMod := LambdaHDL.Examples.AsyncFIFORefinement.proofHarness
     (LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4DualClk "AsyncFIFO4DualClk" 32) 32
   match LambdaHDL.Check.checkModule asyncRefMod with
   | .error e => throw <| IO.userError s!"[lambda-hdl-gen] AsyncFIFO4DualClk refinement harness check failed: {e}"
   | .ok () => pure ()
-  IO.FS.writeFile (outDir / "AsyncFIFO4DualClk_queue_base.smt2")
+  writeSMT2 (outDir / "AsyncFIFO4DualClk_queue_base.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC asyncRefMod 4)
-  IO.FS.writeFile (outDir / "AsyncFIFO4DualClk_queue_kind.smt2")
+  writeSMT2 (outDir / "AsyncFIFO4DualClk_queue_kind.smt2")
     (LambdaHDL.Backend.SMT2.emitKInductionStep asyncRefMod 1)
-  IO.FS.writeFile (outDir / "AsyncFIFO4DualClk_cover_2pops.smt2")
+  writeSMT2 (outDir / "AsyncFIFO4DualClk_cover_2pops.smt2")
     (LambdaHDL.Backend.SMT2.emitCoverBMC asyncRefMod "cover_async_two_pops" 14)
-  IO.FS.writeFile (outDir / "Mutant_AsyncFIFO_DupRead_bmc.smt2")
+  coverFiles.modify (·.push "AsyncFIFO4DualClk_cover_2pops")
+  writeSMT2 (outDir / "Mutant_AsyncFIFO_DupRead_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC (LambdaHDL.Examples.AsyncFIFORefinement.dupReadBugMutant 32) 10)
 
-  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + gpu_soc_csr.h + full v0.17 fail-closed SMT2 suite!"
+  -- 11. Tiny Tapeout sky130 ASIC top (`tt_um_lambdahdl_uart_fifo`): SV + hierarchical BMC/k-ind
+  --     + Lean golden trace (cycle-exact reference for the cocotb test in `tt/test`)
+  let ttD := LambdaHDL.Examples.TinyTapeout.ttDesign
+  match LambdaHDL.Check.checkDesign ttD with
+  | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for {ttD.top}: {err}"
+  | .ok () => pure ()
+  IO.FS.writeFile (outDir / s!"{ttD.top}.sv") (LambdaHDL.Backend.Verilog.emitDesign ttD)
+  writeSMT2 (outDir / s!"{ttD.top}_hier_bmc.smt2")
+    (LambdaHDL.Backend.SMT2.emitDesignBMC ttD 24)
+  writeSMT2 (outDir / s!"{ttD.top}_hier_kind.smt2")
+    (LambdaHDL.Backend.SMT2.emitDesignKInductionStep ttD 2)
+  let ttTrace := LambdaHDL.Examples.TinyTapeout.ttGoldenTrace
+  let hex2 (n : Nat) : String :=
+    let s := String.ofList (Nat.toDigits 16 n)
+    if s.length < 2 then "0" ++ s else s
+  let ttLines := ttTrace.map fun (ui, uio, uo, uioOut, uioOe) =>
+    s!"{hex2 ui} {hex2 uio} {hex2 uo} {hex2 uioOut} {hex2 uioOe}"
+  IO.FS.writeFile (outDir / s!"{ttD.top}_golden.txt")
+    ("# ui_in uio_in uo_out uio_out uio_oe (hex), one line per clk cycle after rst_n release\n"
+      ++ String.intercalate "\n" ttLines ++ "\n")
+  let ttTx := ttTrace.map fun (_, _, uo, _, _) => uo % 2 == 1
+  let ttDecoded := LambdaHDL.Examples.TinyTapeout.decodeUart ttTx LambdaHDL.Examples.TinyTapeout.ttClksPerBit
+  let ttLastUo := (ttTrace.getLastD (0, 0, 0, 0, 0)).2.2.1
+  if ttDecoded != LambdaHDL.Examples.TinyTapeout.ttExpectedTx || ttLastUo != 0x89 then
+    throw <| IO.userError s!"[lambda-hdl-gen] {ttD.top} Lean golden self-check FAILED: decoded UART bytes {ttDecoded}, final uo_out={ttLastUo} (expected {LambdaHDL.Examples.TinyTapeout.ttExpectedTx}, 0x89 = overflow|empty|tx idle high)"
+  IO.println s!"[lambda-hdl-gen] [TT GOLDEN PASS] {ttD.top}: Lean UART decode {ttDecoded} over {ttTrace.length} cycles, overflow flagged"
+
+  -- 12. Functional (transaction-level) AXI proofs: BMC + k-induction + covers + mutants
+  for (base, harness, bmcDepth, coverDepth) in [
+      ("SplitToAXI4Bridge", AXIFunctional.bridgeHarness, 12, 10),
+      ("AXI4LiteCSR", AXIFunctional.csrHarness, 12, 8),
+      ("AXI4Mux4", AXIFunctional.mux4Harness, 8, 8),
+      ("AXISWidthUp32to64", AXIFunctional.widthUpHarness, 12, 8),
+      ("AXI4Crossbar2x2", AXIFunctional.crossbarHarness, 6, 8)] do
+    match LambdaHDL.Check.checkModule harness with
+    | .error e => throw <| IO.userError s!"[lambda-hdl-gen] {base} functional harness check failed: {e}"
+    | .ok () => pure ()
+    writeSMT2 (outDir / s!"{base}_func_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC harness bmcDepth)
+    writeSMT2 (outDir / s!"{base}_func_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep harness 1)
+    emitCovers harness s!"{base}_func" coverDepth
+  for (name, mutant, depth) in [
+      ("Mutant_SplitToAXI4Bridge_earlywlast_bmc", AXIFunctional.bridgeEarlyWLastMutant, 8),
+      ("Mutant_AXI4LiteCSR_lostwrite_bmc", AXIFunctional.csrLostWriteMutant, 6),
+      ("Mutant_AXI4Mux4_wrongid_bmc", AXIFunctional.mux4WrongIdMutant, 6),
+      ("Mutant_AXISWidthUp32to64_swap_bmc", AXIFunctional.widthUpSwapMutant, 6),
+      ("Mutant_AXI4Crossbar2x2_droppedresp_bmc", AXIFunctional.crossbarNoRespArbMutant, 8)] do
+    writeSMT2 (outDir / s!"{name}.smt2") (LambdaHDL.Backend.SMT2.emitBMC mutant depth)
+  let covers ← coverFiles.get
+  IO.FS.writeFile (outDir / "covers.list") (String.intercalate "\n" covers.toList ++ "\n")
+  IO.println s!"[lambda-hdl-gen] {covers.size} HCover reachability scripts listed in gen/covers.list"
+
+  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + gpu_soc_csr.h + fail-closed SMT2 suite."
   IO.println (LambdaHDL.Estimate.reportPPA mux4Mod 4)
   IO.println (LambdaHDL.Schedule.reportSchedule mux4Mod)
+
+  -- Backend bug regression suite (`make regress` consumes gen/regress/)
+  LambdaHDL.Regress.runRegressions outDir

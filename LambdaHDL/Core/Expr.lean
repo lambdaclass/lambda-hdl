@@ -57,6 +57,21 @@ def setVal (env : HEnv) : {t : HType} → String → t.denote → HEnv
 
 end HEnv
 
+/-- Left shift that is cheap for HUGE shift amounts (`x <<< n` materializes `x.toNat * 2^n`
+    before truncation, which is infeasible for e.g. `n = 2^35`). Bit-exact: `bvShlSat_eq`. -/
+def bvShlSat {w : Nat} (x : BitVec w) (n : Nat) : BitVec w := if n < w then x <<< n else 0#w
+
+theorem bvShlSat_eq {w : Nat} (x : BitVec w) (n : Nat) : bvShlSat x n = x <<< n := by
+  unfold bvShlSat
+  split
+  · rfl
+  · rename_i h
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq, BitVec.toNat_ofNat, Nat.zero_mod]
+    have hle : w ≤ n := Nat.le_of_not_lt h
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hle
+    rw [Nat.pow_add, Nat.mul_comm (2 ^ w) (2 ^ k), ← Nat.mul_assoc, Nat.mul_mod_left]
+
 /-- Strongly-typed combinational hardware expression GADT. -/
 inductive HExpr : HType → Type where
   | litBit  (b : Bool) : HExpr .bit
@@ -112,7 +127,7 @@ def eval (env : HEnv) : {t : HType} → HExpr t → t.denote
   | _, .bvOr  a b      => (a.eval env) ||| (b.eval env)
   | _, .bvXor a b      => (a.eval env) ^^^ (b.eval env)
   | _, .bvNot a        => ~~~(a.eval env)
-  | _, .bvShl a sh     => (a.eval env) <<< (sh.eval env).toNat
+  | _, .bvShl a sh     => bvShlSat (a.eval env) (sh.eval env).toNat
   | _, .bvShr a sh     => (a.eval env) >>> (sh.eval env).toNat
   | _, .bvAshr a sh    => BitVec.sshiftRight (a.eval env) (sh.eval env).toNat
   | _, .bvEq  a b      => (a.eval env) == (b.eval env)

@@ -1,6 +1,7 @@
 import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
+import Std.Data.HashSet
 
 /-!
 # Formal SMT-LIB2 BMC, Unbounded $k$-Induction & Equivalence Checking (`LambdaHDL.Backend.SMT2`)
@@ -195,19 +196,149 @@ private def smtEmitMemInits (m : HModule) (pfx : String) (symbolic : Bool) : Arr
     | .combLUT => pure ()
   lines
 
-private def partitionWiresForCombMems (m : HModule) : List WireDecl × List WireDecl :=
-  let combMemOuts : List String :=
-    m.mems.flatMap fun mem =>
+/-- A combinational definition node of a module's single-cycle SMT2 encoding. -/
+private inductive CombNode where
+  | wire (w : WireDecl)
+  | lut (mem : MemDecl) (port : Option (MemReadPort mem.addrWidth))
+  | sub (inst : SubModInst)
+
+/-- Stable topological order of `(node, defined names, used names)` triples: repeatedly emits the
+    FIRST node whose uses are all already defined (or are not defined by any node at all).
+    Returns `none` on a combinational cycle. -/
+private def topoOrder {α : Type} (nodes : List (α × List String × List String)) : Option (List α) :=
+  let allDefs := nodes.flatMap (·.2.1)
+  let rec go (fuel : Nat) (done : List α) (doneDefs : List String)
+      (rem : List (α × List String × List String)) : Option (List α) :=
+    match fuel with
+    | 0 => if rem.isEmpty then some done else none
+    | fuel' + 1 =>
+      if rem.isEmpty then some done
+      else
+        match rem.findIdx? (fun (_, _, uses) => uses.all fun u => !allDefs.contains u || doneDefs.contains u) with
+        | none => none
+        | some i =>
+          match rem[i]? with
+          | none => none
+          | some (n, defs, _) => go fuel' (done ++ [n]) (doneDefs ++ defs) (rem.eraseIdx i)
+  go (nodes.length + 1) [] [] nodes
+
+/-- Dependency-ordered schedule of a flat module's wires and `combLUT` read ports (`none` = cycle). -/
+private def flatCombSchedule (m : HModule) : Option (List CombNode) :=
+  topoOrder <|
+    (m.wires.map fun w => (CombNode.wire w, [w.name], w.expr.freeRefs.map (·.1))) ++
+    (m.mems.flatMap fun mem =>
       match mem.kind with
       | .combLUT =>
-        (mem.name ++ "_rdata") :: (mem.extraReads.map fun rp => s!"{mem.name}_{rp.suffix}_rdata")
-      | .syncBRAM => []
-  let (pre, post, _) := m.wires.foldl (fun (acc : List WireDecl × List WireDecl × List String) w =>
-    let (pre, post, postNames) := acc
-    let depMem := w.expr.freeRefs.any fun p => combMemOuts.contains p.1 || postNames.contains p.1
-    if depMem then (pre, post ++ [w], w.name :: postNames)
-    else (pre ++ [w], post, postNames)) ([], [], [])
-  (pre, post)
+        (CombNode.lut mem none, [mem.name ++ "_rdata"], mem.rAddr.freeRefs.map (·.1)) ::
+          mem.extraReads.map fun rp =>
+            (CombNode.lut mem (some rp), [s!"{mem.name}_{rp.suffix}_rdata"], rp.rAddr.freeRefs.map (·.1))
+      | .syncBRAM => [])
+
+/-- Dependency-ordered schedule of a module's wires and submodule INSTANCES (instance granularity;
+    `none` if the instance-level graph is cyclic, in which case hierarchical SMT2 fails closed). -/
+private def subCombSchedule (m : HModule) : Option (List CombNode) :=
+  topoOrder <|
+    (m.wires.map fun w => (CombNode.wire w, [w.name], w.expr.freeRefs.map (·.1))) ++
+    (m.submods.map fun sub =>
+      (CombNode.sub sub, sub.outPorts.map (fun op => s!"{sub.instName}_{op.name}"),
+        sub.inWires.flatMap fun iw => iw.expr.freeRefs.map (·.1)))
+
+/-- Symbol used to make a script that hit an internal scheduling failure fail closed:
+    it is never declared, so the undefined-symbol self-check (`checkScriptSymbols`) rejects it. -/
+private def combCycleMarker : String := "(assert __lambdahdl_combinational_cycle_or_unsupported__)"
+
+private def smtBuiltins : List String :=
+  ["set-logic", "set-option", "set-info", "assert", "check-sat", "declare-const", "define-fun",
+   "declare-fun", "get-value", "get-model", "exit", "and", "or", "not", "xor", "ite", "=", "=>",
+   "distinct", "true", "false", "Bool", "Array", "BitVec", "_", "as", "const", "select", "store",
+   "concat", "extract", "zero_extend", "sign_extend", "repeat", "bvadd", "bvsub", "bvmul", "bvand",
+   "bvor", "bvxor", "bvnot", "bvneg", "bvshl", "bvlshr", "bvashr", "bvult", "bvslt", "bvule",
+   "bvsle", "bvugt", "bvuge", "bvsgt", "bvsge", "bvurem", "bvudiv", "bvsrem", "bvsdiv", "bvcomp",
+   "forall", "exists", "let", "QF_ABV", "QF_BV", "QF_AUFBV", "HORN", "ALL"]
+
+private def smtTokenize (script : String) : List String := Id.run do
+  let mut toks : Array String := #[]
+  for line in script.splitOn "\n" do
+    let code := (line.splitOn ";").headD ""
+    let mut cur := ""
+    for c in code.toList do
+      if c == '(' || c == ')' then
+        if !cur.isEmpty then toks := toks.push cur
+        cur := ""
+        toks := toks.push c.toString
+      else if c == ' ' || c == '\t' || c == '\r' then
+        if !cur.isEmpty then toks := toks.push cur
+        cur := ""
+      else cur := cur.push c
+    if !cur.isEmpty then toks := toks.push cur
+  return toks.toList
+
+private def isSmtLiteralTok (t : String) : Bool :=
+  t.startsWith "#b" || t.startsWith "#x" || (t.length > 0 && t.all Char.isDigit) ||
+  (t.startsWith "bv" && t.length > 2 && (t.drop 2).all Char.isDigit)
+
+/-- **Fail-closed SMT2 self-check**: every non-builtin symbol of `script` must be declared
+    (`declare-const` / `define-fun` / `declare-fun`, or bound by `forall` / `let`) BEFORE use.
+    Returns the first offending symbol. -/
+def checkScriptSymbols (script : String) : Option String := Id.run do
+  let toks := smtTokenize script
+  let mut defined : Std.HashSet String := {}
+  let mut pending : Option String := none   -- name defined when the current top-level form closes
+  let mut depth : Nat := 0
+  let mut expectName := false               -- next token is a declared name
+  let mut binderDepth : List Nat := []      -- depths of open `forall`/`let` binder lists
+  let mut expectBinderList := false
+  let mut prev := ""
+  for t in toks do
+    if t == "(" then
+      depth := depth + 1
+      if expectBinderList then
+        binderDepth := depth :: binderDepth
+        expectBinderList := false
+    else if t == ")" then
+      match binderDepth with
+      | d :: rest => if d == depth then binderDepth := rest
+      | [] => pure ()
+      depth := depth - 1
+      if depth == 0 then
+        if let some nm := pending then defined := defined.insert nm
+        pending := none
+    else if expectName then
+      pending := some t
+      expectName := false
+    else if t == "declare-const" || t == "define-fun" || t == "declare-fun" then
+      expectName := true
+    else if t == "forall" || t == "exists" || t == "let" then
+      expectBinderList := true
+    else if prev == "(" && binderDepth.any (fun d => d + 1 == depth) then
+      -- binder name inside a `forall`/`let` binder list
+      defined := defined.insert t
+    else if smtBuiltins.contains t || isSmtLiteralTok t then
+      pure ()
+    else if !defined.contains t then
+      return some t
+    prev := t
+  return none
+
+/-- Return `script` unchanged if it passes `checkScriptSymbols`; otherwise a fail-closed
+    `; ERROR` script (`(assert true)` -> sat for safety queries, `(assert false)` for HORN). -/
+def guardScript (script : String) : String :=
+  match checkScriptSymbols script with
+  | none => script
+  | some sym =>
+    let horn := (script.splitOn "(set-logic HORN)").length > 1
+    s!"; ERROR: SMT2 self-check failed: undefined symbol '{sym}' (fail-closed)\n(set-logic {if horn then "HORN" else "QF_ABV"})\n(assert {if horn then "false" else "true"})\n(check-sat)\n"
+
+/-- Flat (single-module) SMT2 emitters do not model submodules, blackboxes, or extra clock
+    domains; they refuse such modules instead of silently dropping them. -/
+private def flatUnsupported (m : HModule) : Option String :=
+  if !m.submods.isEmpty then some s!"module {m.name} has submodules (use emitDesignBMC / emitDesignKInductionStep)"
+  else if !m.blackboxes.isEmpty then some s!"module {m.name} has blackboxes (not modeled in SMT2)"
+  else if !m.extraDomains.isEmpty then some s!"module {m.name} has extra clock domains (single-clock SMT2 encoding only)"
+  else none
+
+private def refuseScript (who msg : String) : String :=
+  s!"; ERROR: {who} refuses: {msg} (fail-closed)\n(set-logic QF_ABV)\n(assert true)\n(check-sat)\n"
 
 /-- A proof-only asynchronous observation of a memory cell. The address may refer to
     input ports and registers. The probe introduces a bitvector reference named `name`. -/
@@ -232,19 +363,19 @@ private def emitTransitionStep (m : HModule) (t : Nat) (emitNext : Bool)
       let addr := emitExpr t probe.address
       lines := lines.push s!"(define-fun {probe.name}_t{t} () {smtSort (.bv mem.dataWidth)} (select {mem.name}_arr_t{t} {addr}))"
     | none => lines := lines.push s!"(assert {probe.name}_missing_memory)"
-  let (preWires, postWires) := partitionWiresForCombMems m
-  for w in preWires do
-    lines := lines.push s!"(define-fun {w.name}_t{t} () {smtSort w.ty} {emitExpr t w.expr.opt})"
-  for mem in m.mems do
-    match mem.kind with
-    | .combLUT =>
-      let dw := max mem.dataWidth 1
-      lines := lines.push s!"(define-fun {mem.name}_rdata_t{t} () (_ BitVec {dw}) (select {mem.name}_arr_t{t} {emitExpr t mem.rAddr.opt}))"
-      for rp in mem.extraReads do
-        lines := lines.push s!"(define-fun {mem.name}_{rp.suffix}_rdata_t{t} () (_ BitVec {dw}) (select {mem.name}_arr_t{t} {emitExpr t rp.rAddr.opt}))"
-    | .syncBRAM => pure ()
-  for w in postWires do
-    lines := lines.push s!"(define-fun {w.name}_t{t} () {smtSort w.ty} {emitExpr t w.expr.opt})"
+  -- Wires and combLUT read ports in true dependency order (combLUT -> wire -> combLUT chains)
+  match flatCombSchedule m with
+  | none => lines := lines.push combCycleMarker
+  | some sched =>
+    for node in sched do
+      match node with
+      | .wire w =>
+        lines := lines.push s!"(define-fun {w.name}_t{t} () {smtSort w.ty} {emitExpr t w.expr.opt})"
+      | .lut mem none =>
+        lines := lines.push s!"(define-fun {mem.name}_rdata_t{t} () (_ BitVec {max mem.dataWidth 1}) (select {mem.name}_arr_t{t} {emitExpr t mem.rAddr.opt}))"
+      | .lut mem (some rp) =>
+        lines := lines.push s!"(define-fun {mem.name}_{rp.suffix}_rdata_t{t} () (_ BitVec {max mem.dataWidth 1}) (select {mem.name}_arr_t{t} {emitExpr t rp.rAddr.opt}))"
+      | .sub _ => lines := lines.push combCycleMarker
   for a in m.assumes do
     let aName := s!"_assume_{a.name}_t{t}"
     lines := lines.push s!"(define-fun {aName} () Bool {emitExpr t a.cond.opt})"
@@ -320,6 +451,7 @@ private def smtAndList (terms : List String) : String :=
     and prefix-scoped environmental assumptions (`HAssume`).
     Fails closed (`(assert true)` -> `sat`) if `depth == 0` or `m.asserts.isEmpty`! -/
 def emitBMC (m : HModule) (depth : Nat := 16) (probes : List MemoryProbe := []) : String := Id.run do
+  if let some msg := flatUnsupported m then return refuseScript "emitBMC" msg
   if depth == 0 || m.asserts.isEmpty then
     return s!"; ERROR: emitBMC called with depth={depth}, asserts={m.asserts.length} (fail-closed)\n(set-logic QF_ABV)\n(assert true)\n(check-sat)\n"
   let mut lines : Array String := #[
@@ -348,7 +480,7 @@ def emitBMC (m : HModule) (depth : Nat := 16) (probes : List MemoryProbe := []) 
   else
     lines := lines.push s!"(assert (or {String.intercalate " " badProps.toList}))"
   lines := lines.push "(check-sat)"
-  String.intercalate "\n" lines.toList ++ "\n"
+  guardScript (String.intercalate "\n" lines.toList ++ "\n")
 
 /-- Emit a BMC script that ALSO prints concrete scalar/bitvector `(get-value ...)` traces
     whenever `check-sat` returns `sat` (consumed by `LambdaHDL.Sim.SMTVCD` to dump `.vcd`!). -/
@@ -366,8 +498,8 @@ def emitBMCWithModel (m : HModule) (depth : Nat := 8) : String := Id.run do
       | .vec _ _ => pure ()
     for a in m.asserts do
       syms := syms.push s!"_assert_{a.name}_t{t}"
-  if syms.isEmpty then base
-  else base ++ s!"(get-value ({String.intercalate " " syms.toList}))\n"
+  if syms.isEmpty || base.startsWith "; ERROR" then base
+  else guardScript (base ++ s!"(get-value ({String.intercalate " " syms.toList}))\n")
 
 /-- Emit an **Unbounded $k$-Induction Step** script (starts from ARBITRARY symbolic registers & memories!),
     incorporating all environmental assumptions (`HAssume`) at every cycle `0..k`.
@@ -375,6 +507,7 @@ def emitBMCWithModel (m : HModule) (depth : Nat := 8) : String := Id.run do
     in `m` is **PROVED TO HOLD FOR ALL TIME $t \in [0, \infty)$**! -/
 def emitKInductionStep (m : HModule) (k : Nat := 2)
     (probes : List MemoryProbe := []) : String := Id.run do
+  if let some msg := flatUnsupported m then return refuseScript "emitKInductionStep" msg
   let mut lines : Array String := #[
     s!"; Auto-generated by LambdaHDL v0.15 Unbounded k-Induction Step (k={k})",
     s!"; Module: {m.name} | Arbitrary symbolic initial state -> proves safety for ALL t >= 0!",
@@ -406,13 +539,15 @@ def emitKInductionStep (m : HModule) (k : Nat := 2)
   else
     lines := lines.push s!"(assert (or {String.intercalate " " targetBad.toList}))"
   lines := lines.push "(check-sat)"
-  String.intercalate "\n" lines.toList ++ "\n"
+  guardScript (String.intercalate "\n" lines.toList ++ "\n")
 
 /-- **Formal Reachability Check (`emitCoverBMC`)**:
     Proves that `HCover` named `coverName` is ACTUALLY REACHABLE from reset within `depth` cycles
     (while satisfying prefix-scoped `HAssume`s and `HAssert`s up through the witness cycle).
     Z3 MUST return **`sat`** (witness found!) — eliminating vacuous formal proofs! -/
 def emitCoverBMC (m : HModule) (coverName : String) (depth : Nat := 16) : String := Id.run do
+  if let some msg := flatUnsupported m then
+    return s!"; ERROR: emitCoverBMC refuses: {msg} (fail-closed)\n(set-logic QF_ABV)\n(assert false)\n(check-sat)\n"
   let mut lines : Array String := #[
     s!"; Auto-generated by LambdaHDL v0.15 Reachability Cover Check (MUST return sat!)",
     s!"; Module: {m.name} | Cover: {coverName} | Bound: {depth} cycles",
@@ -438,7 +573,7 @@ def emitCoverBMC (m : HModule) (coverName : String) (depth : Nat := 16) : String
   else
     lines := lines.push s!"(assert (or {String.intercalate " " coverHits.toList}))"
   lines := lines.push "(check-sat)"
-  String.intercalate "\n" lines.toList ++ "\n"
+  guardScript (String.intercalate "\n" lines.toList ++ "\n")
 
 /-- **Automatic Unbounded IC3 / PDR Verification via Z3 Spacer (`emitCHC`)**:
     Emits a Constrained Horn Clause (`HORN`) problem asking Z3 Spacer to **automatically
@@ -488,19 +623,32 @@ def emitCHC (m : HModule) : String := Id.run do
   let curInvCall := s!"(Inv {String.intercalate " " (stateVars.toList.map fun (nm, _, _) => nm)})"
 
   -- Build nested `let` bindings for wires (and combLUT reads)
-  let (preWires, postWires) := partitionWiresForCombMems m
   let mut letBindings : Array (String × String) := #[]
-  for w in preWires do
-    letBindings := letBindings.push (w.name, emitExprWithRef id w.expr.opt)
-  for mem in m.mems do
-    match mem.kind with
-    | .combLUT =>
-      letBindings := letBindings.push (s!"{mem.name}_rdata", s!"(select {mem.name}_arr {emitExprWithRef id mem.rAddr.opt})")
-      for rp in mem.extraReads do
+  match flatCombSchedule m with
+  | none => return s!"; ERROR: emitCHC combinational cycle in {m.name} (fail-closed)\n(set-logic HORN)\n(assert false)\n(check-sat)\n"
+  | some sched =>
+    for node in sched do
+      match node with
+      | .wire w => letBindings := letBindings.push (w.name, emitExprWithRef id w.expr.opt)
+      | .lut mem none =>
+        letBindings := letBindings.push (s!"{mem.name}_rdata", s!"(select {mem.name}_arr {emitExprWithRef id mem.rAddr.opt})")
+      | .lut mem (some rp) =>
         letBindings := letBindings.push (s!"{mem.name}_{rp.suffix}_rdata", s!"(select {mem.name}_arr {emitExprWithRef id rp.rAddr.opt})")
-    | .syncBRAM => pure ()
-  for w in postWires do
-    letBindings := letBindings.push (w.name, emitExprWithRef id w.expr.opt)
+      | .sub _ => pure ()
+  -- IR-level scope check: every reference must be a state var, input, or EARLIER let binding
+  let mut scope : List String := stateVars.toList.map (·.1) ++ m.inputs.map (·.name)
+  for (nm, _) in letBindings do scope := nm :: scope
+  let mut allRefs : List String := []
+  for w in m.wires do allRefs := allRefs ++ w.expr.freeRefs.map (·.1)
+  for r in m.rules do
+    allRefs := allRefs ++ r.guard.freeRefs.map (·.1) ++ r.updates.flatMap fun u => u.freeRefs.map (·.1)
+  for a in m.asserts do allRefs := allRefs ++ a.cond.freeRefs.map (·.1)
+  for a in m.assumes do allRefs := allRefs ++ a.cond.freeRefs.map (·.1)
+  for mem in m.mems do
+    allRefs := allRefs ++ (mem.rAddr.freeRefs ++ mem.rEn.freeRefs ++ mem.wEn.freeRefs ++
+      mem.wAddr.freeRefs ++ mem.wData.freeRefs).map (·.1)
+  if let some bad := allRefs.find? (fun r => !scope.contains r) then
+    return s!"; ERROR: emitCHC undefined signal reference '{bad}' in {m.name} (fail-closed)\n(set-logic HORN)\n(assert false)\n(check-sat)\n"
 
   let wrapLets (body : String) : String :=
     letBindings.foldr (fun (nm, rhs) acc => s!"(let (({nm} {rhs})) {acc})") body
@@ -571,7 +719,7 @@ def emitCHC (m : HModule) : String := Id.run do
     let safeBody := wrapLets s!"(=> {precond} {propS})"
     lines := lines.push s!"(assert (forall ({qStr}) {safeBody}))"
   lines := lines.push "(check-sat)"
-  String.intercalate "\n" lines.toList ++ "\n"
+  guardScript (String.intercalate "\n" lines.toList ++ "\n")
 
 /-- **Lean ↔ SMT2 Differential Equivalence Oracle (`emitTraceEquivCheck`)**:
     Constrains all inputs of `m` to a concrete trace `inputs` and checks whether the
@@ -579,6 +727,7 @@ def emitCHC (m : HModule) : String := Id.run do
     `expectedOuts` at every cycle. Z3 returning **`unsat`** certifies ZERO semantics drift
     between Lean's executable semantics and `SMT2.lean`! -/
 def emitTraceEquivCheck (m : HModule) (inputs : List HEnv) (expectedOuts : List HEnv) : String := Id.run do
+  if let some msg := flatUnsupported m then return refuseScript "emitTraceEquivCheck" msg
   if inputs.length != expectedOuts.length || inputs.isEmpty || m.outputs.isEmpty then
     return s!"; ERROR: emitTraceEquivCheck empty or mismatched trace lengths ({inputs.length} vs {expectedOuts.length}, outs={m.outputs.length})\n(set-logic QF_ABV)\n(assert true)\n(check-sat)\n"
   let depth := inputs.length
@@ -610,19 +759,9 @@ def emitTraceEquivCheck (m : HModule) (inputs : List HEnv) (expectedOuts : List 
   else
     lines := lines.push s!"(assert (or {String.intercalate " " mismatches.toList}))"
   lines := lines.push "(check-sat)"
-  String.intercalate "\n" lines.toList ++ "\n"
+  guardScript (String.intercalate "\n" lines.toList ++ "\n")
 
 /-! ## Hierarchical & Compositional Assume-Guarantee SMT-LIB2 Verification (`HDesign`) -/
-
-private def partitionWiresForSubs (m : HModule) : List WireDecl × List WireDecl :=
-  let subOutNames : List String :=
-    m.submods.flatMap fun sub => sub.outPorts.map fun op => s!"{sub.instName}_{op.name}"
-  let (pre, post, _) := m.wires.foldl (fun (acc : List WireDecl × List WireDecl × List String) w =>
-    let (pre, post, postNames) := acc
-    let depSub := w.expr.freeRefs.any fun p => subOutNames.contains p.1 || postNames.contains p.1
-    if depSub then (pre, post ++ [w], w.name :: postNames)
-    else (pre ++ [w], post, postNames)) ([], [], [])
-  (pre, post)
 
 private def emitDesignRegInits (fuel : Nat) (lookupMod : String → Option HModule)
     (pfx : String) (m : HModule) (symbolic : Bool) : Array String := Id.run do
@@ -653,28 +792,32 @@ private def emitDesignStep (fuel : Nat) (lookupMod : String → Option HModule)
     lines := lines.push s!"; --- Cycle {t} ---"
     for p in m.inputs do
       lines := lines.push s!"(declare-const {p.name}_t{t} {smtSort p.ty})"
-  let (preWires, postWires) := partitionWiresForSubs m
-  for w in preWires do
-    lines := lines.push s!"(define-fun {pfx}{w.name}_t{t} () {smtSort w.ty} {emitExprWithRef refFn w.expr.opt})"
-  match fuel with
-  | 0 => pure ()
-  | fuel' + 1 =>
-    for sub in m.submods do
-      match lookupMod sub.moduleName with
-      | some cm =>
-        let childPfx := s!"{pfx}{sub.instName}_"
-        let childRef (nm : String) : String := s!"{childPfx}{nm}_t{t}"
-        for iw in sub.inWires do
-          lines := lines.push s!"(define-fun {childPfx}{iw.portName}_t{t} () {smtSort iw.ty} {emitExprWithRef refFn iw.expr.opt})"
-        let (cLines, cAssumes, cAsserts) := emitDesignStep fuel' lookupMod childPfx cm t emitNext
-        lines := lines ++ cLines
-        assumes := assumes ++ cAssumes
-        asserts := asserts ++ cAsserts
-        for co in cm.outputs do
-          lines := lines.push s!"(define-fun {childPfx}{co.name}_t{t} () {smtSort co.ty} {emitExprWithRef childRef co.expr.opt})"
-      | none => pure ()
-  for w in postWires do
-    lines := lines.push s!"(define-fun {pfx}{w.name}_t{t} () {smtSort w.ty} {emitExprWithRef refFn w.expr.opt})"
+  -- Wires and child instances in dependency order (submod -> wire -> submod chains)
+  match subCombSchedule m with
+  | none => lines := lines.push combCycleMarker
+  | some sched =>
+    for node in sched do
+      match node with
+      | .wire w =>
+        lines := lines.push s!"(define-fun {pfx}{w.name}_t{t} () {smtSort w.ty} {emitExprWithRef refFn w.expr.opt})"
+      | .lut _ _ => lines := lines.push combCycleMarker
+      | .sub sub =>
+        match fuel with
+        | 0 => lines := lines.push combCycleMarker
+        | fuel' + 1 =>
+          match lookupMod sub.moduleName with
+          | some cm =>
+            let childPfx := s!"{pfx}{sub.instName}_"
+            let childRef (nm : String) : String := s!"{childPfx}{nm}_t{t}"
+            for iw in sub.inWires do
+              lines := lines.push s!"(define-fun {childPfx}{iw.portName}_t{t} () {smtSort iw.ty} {emitExprWithRef refFn iw.expr.opt})"
+            let (cLines, cAssumes, cAsserts) := emitDesignStep fuel' lookupMod childPfx cm t emitNext
+            lines := lines ++ cLines
+            assumes := assumes ++ cAssumes
+            asserts := asserts ++ cAsserts
+            for co in cm.outputs do
+              lines := lines.push s!"(define-fun {childPfx}{co.name}_t{t} () {smtSort co.ty} {emitExprWithRef childRef co.expr.opt})"
+          | none => lines := lines.push combCycleMarker
   for a in m.assumes do
     let aName := s!"_assume_{pfx}{a.name}_t{t}"
     lines := lines.push s!"(define-fun {aName} () Bool {emitExprWithRef refFn a.cond.opt})"
@@ -741,7 +884,7 @@ def emitDesignBMC (d : HDesign) (depth : Nat := 12) : String := Id.run do
     else
       lines := lines.push s!"(assert (or {String.intercalate " " badProps.toList}))"
     lines := lines.push "(check-sat)"
-    String.intercalate "\n" lines.toList ++ "\n"
+    guardScript (String.intercalate "\n" lines.toList ++ "\n")
 
 /-- **Hierarchical Multi-Module Unbounded $k$-Induction (`emitDesignKInductionStep`)**:
     Starts EVERY register across the entire module hierarchy from arbitrary symbolic state,
@@ -782,7 +925,84 @@ def emitDesignKInductionStep (d : HDesign) (k : Nat := 2) : String := Id.run do
     else
       lines := lines.push s!"(assert (or {String.intercalate " " targetBad.toList}))"
     lines := lines.push "(check-sat)"
-    String.intercalate "\n" lines.toList ++ "\n"
+    guardScript (String.intercalate "\n" lines.toList ++ "\n")
+
+/-- Hierarchical reachability check: the top-level `HCover` `coverName` of `d` is reachable from
+    reset within `depth` cycles on a trace where every top-level assumption, every child
+    assumption (a proof obligation of the parent) and every assertion has held so far.
+    Z3 must answer `sat`. Refuses (`unsat`) if the cover is missing or the design is unsupported. -/
+def emitDesignCoverBMC (d : HDesign) (coverName : String) (depth : Nat := 12) : String := Id.run do
+  let refuse (msg : String) : String :=
+    s!"; ERROR: emitDesignCoverBMC refuses: {msg} (fail-closed)\n(set-logic QF_ABV)\n(assert false)\n(check-sat)\n"
+  if depth == 0 || designHasUnsupportedHierFeatures d then
+    return refuse "requires depth > 0 and single-clock memory-free/blackbox-free modules"
+  match d.findModule d.top with
+  | none => refuse "top module not found"
+  | some topMod =>
+    let some cov := topMod.covers.find? (·.name == coverName)
+      | refuse s!"cover point {coverName} not found in {d.top}"
+    let fuel := d.modules.length + 1
+    let mut lines : Array String := #[
+      s!"; Auto-generated by LambdaHDL Hierarchical Reachability Cover Check (MUST return sat!)",
+      s!"; Design: {d.top} | Cover: {coverName} | Bound: {depth} cycles",
+      "(set-logic QF_ABV)",
+      ""
+    ]
+    lines := lines ++ emitDesignRegInits fuel d.findModule "" topMod false
+    let mut hits : Array String := #[]
+    for t in [0:depth] do
+      let (sLines, assumes, asserts) := emitDesignStep fuel d.findModule "" topMod t (t + 1 < depth)
+      lines := lines ++ sLines
+      let cName := s!"_cover_{coverName}_t{t}"
+      lines := lines.push s!"(define-fun {cName} () Bool {emitExprWithRef (fun nm => s!"{nm}_t{t}") cov.cond.opt})"
+      let prevOk := if t == 0 then [] else [s!"_hcov_ok_t{t - 1}"]
+      let okName := s!"_hcov_ok_t{t}"
+      lines := lines.push s!"(define-fun {okName} () Bool {smtAndList (prevOk ++ assumes.toList ++ asserts.toList)})"
+      hits := hits.push s!"(and {okName} {cName})"
+    lines := lines.push ""
+    lines := lines.push s!"(assert (or {String.intercalate " " hits.toList}))"
+    lines := lines.push "(check-sat)"
+    guardScript (String.intercalate "\n" lines.toList ++ "\n")
+
+/-- **Hierarchical Lean ↔ SMT2 Differential Oracle (`emitDesignTraceEquivCheck`)**: constrains the
+    top-level inputs of `d` to a concrete trace and asserts that SOME top-level output differs
+    from Lean's `runDesign` result. `unsat` = the hierarchical SMT2 encoding (dependency-ordered
+    wires + child instances) agrees bit-for-bit with Lean at every cycle. -/
+def emitDesignTraceEquivCheck (d : HDesign) (inputs : List HEnv) (expectedOuts : List HEnv) : String := Id.run do
+  if inputs.length != expectedOuts.length || inputs.isEmpty || designHasUnsupportedHierFeatures d then
+    return "; ERROR: emitDesignTraceEquivCheck requires a non-empty matched trace and memory/blackbox-free single-clock modules (fail-closed)\n(set-logic QF_ABV)\n(assert true)\n(check-sat)\n"
+  match d.findModule d.top with
+  | none => return "; ERROR: top module not found\n(set-logic QF_ABV)\n(assert true)\n(check-sat)\n"
+  | some topMod =>
+    let fuel := d.modules.length + 1
+    let depth := inputs.length
+    let mut lines : Array String := #[
+      s!"; Auto-generated by LambdaHDL Hierarchical Lean <-> SMT2 Differential Check",
+      s!"; Design: {d.top} | Cycles: {depth} | unsat = bit-exact agreement",
+      "(set-logic QF_ABV)",
+      ""
+    ]
+    lines := lines ++ emitDesignRegInits fuel d.findModule "" topMod false
+    let mut mismatches : Array String := #[]
+    for t in [0:depth] do
+      let (sLines, _, _) := emitDesignStep fuel d.findModule "" topMod t (t + 1 < depth)
+      lines := lines ++ sLines
+      let inp := inputs.getD t HEnv.empty
+      let exp := expectedOuts.getD t HEnv.empty
+      for p in topMod.inputs do
+        lines := lines.push s!"(assert (= {p.name}_t{t} {smtInitVal p.ty (inp.lookup p.ty p.name)}))"
+      for o in topMod.outputs do
+        let oSym := s!"_out_{o.name}_t{t}"
+        lines := lines.push s!"(define-fun {oSym} () {smtSort o.ty} {emitExpr t o.expr.opt})"
+        mismatches := mismatches.push s!"(not (= {oSym} {smtInitVal o.ty (exp.lookup o.ty o.name)}))"
+    lines := lines.push ""
+    if mismatches.isEmpty then
+      lines := lines.push "; ERROR: empty trace oracle comparison (fail-closed)"
+      lines := lines.push "(assert true)"
+    else
+      lines := lines.push s!"(assert (or {String.intercalate " " mismatches.toList}))"
+    lines := lines.push "(check-sat)"
+    guardScript (String.intercalate "\n" lines.toList ++ "\n")
 
 private def contractAnd (terms : List String) : String :=
   match terms with
@@ -808,7 +1028,8 @@ private def emitCompositionalQuery (d : HDesign) (cycles : Nat) (induction : Boo
         s!"(declare-const {r.name}_t0 {smtSort r.ty})"
       else
         s!"(define-fun {r.name}_t0 () {smtSort r.ty} {smtInitVal r.ty r.init})"
-    let (preWires, postWires) := partitionWiresForSubs topMod
+    let some sched := subCombSchedule topMod
+      | return fail "compositional checking: cyclic wire/instance dependency graph"
     let mut assumeProps : Array String := #[]
     let mut targetBad   : Array String := #[]
     for t in [0:cycles] do
@@ -816,41 +1037,42 @@ private def emitCompositionalQuery (d : HDesign) (cycles : Nat) (induction : Boo
       lines := lines.push s!"; --- Cycle {t} ---"
       for p in topMod.inputs do
         lines := lines.push s!"(declare-const {p.name}_t{t} {smtSort p.ty})"
-      for w in preWires do
-        lines := lines.push s!"(define-fun {w.name}_t{t} () {smtSort w.ty} {emitExprWithRef refFn w.expr.opt})"
       let mut cycleObligations : Array String := #[]
       let mut cycleContext : List String := if t == 0 then [] else [s!"_contract_context_t{t - 1}"]
-      for sub in topMod.submods do
-        let childPfx := s!"{sub.instName}_"
-        let childRef (nm : String) : String := s!"{childPfx}{nm}_t{t}"
-        for iw in sub.inWires do
-          lines := lines.push s!"(define-fun {childPfx}{iw.portName}_t{t} () {smtSort iw.ty} {emitExprWithRef refFn iw.expr.opt})"
-        for op in sub.outPorts do
-          lines := lines.push s!"(declare-const {childPfx}{op.name}_t{t} {smtSort op.ty})"
-        match d.findModule sub.moduleName with
-        | some cm =>
-          let ifaceSyms := cm.inputs.map (·.name) ++ cm.outputs.map (·.name)
-          let mut childAssumptions : List String := []
-          for ca in cm.assumes do
-            if !ca.cond.freeRefs.all (fun p => ifaceSyms.contains p.1) then
-              return fail s!"child {sub.instName} assumption {ca.name} is not an interface expression"
-            let oName := s!"_obl_{childPfx}{ca.name}_t{t}"
-            lines := lines.push s!"(define-fun {oName} () Bool {emitExprWithRef childRef ca.cond.opt})"
-            childAssumptions := oName :: childAssumptions
-            cycleObligations := cycleObligations.push oName
-          let legal := s!"_contract_legal_{childPfx}t{t}"
-          if t != 0 then
-            childAssumptions := s!"_contract_legal_{childPfx}t{t - 1}" :: childAssumptions
-          lines := lines.push s!"(define-fun {legal} () Bool {contractAnd childAssumptions})"
-          for ca in cm.asserts do
-            if ca.cond.freeRefs.all (fun p => ifaceSyms.contains p.1) then
-              let gName := s!"_guar_{childPfx}{ca.name}_t{t}"
-              let guarantee := emitExprWithRef childRef ca.cond.opt
-              lines := lines.push s!"(define-fun {gName} () Bool (=> {legal} {guarantee}))"
-              cycleContext := gName :: cycleContext
-        | none => return fail s!"child module {sub.moduleName} not found"
-      for w in postWires do
-        lines := lines.push s!"(define-fun {w.name}_t{t} () {smtSort w.ty} {emitExprWithRef refFn w.expr.opt})"
+      for node in sched do
+        match node with
+        | .wire w =>
+          lines := lines.push s!"(define-fun {w.name}_t{t} () {smtSort w.ty} {emitExprWithRef refFn w.expr.opt})"
+        | .lut _ _ => return fail "compositional checking: unexpected memory node"
+        | .sub sub =>
+            let childPfx := s!"{sub.instName}_"
+            let childRef (nm : String) : String := s!"{childPfx}{nm}_t{t}"
+            for iw in sub.inWires do
+              lines := lines.push s!"(define-fun {childPfx}{iw.portName}_t{t} () {smtSort iw.ty} {emitExprWithRef refFn iw.expr.opt})"
+            for op in sub.outPorts do
+              lines := lines.push s!"(declare-const {childPfx}{op.name}_t{t} {smtSort op.ty})"
+            match d.findModule sub.moduleName with
+            | some cm =>
+              let ifaceSyms := cm.inputs.map (·.name) ++ cm.outputs.map (·.name)
+              let mut childAssumptions : List String := []
+              for ca in cm.assumes do
+                if !ca.cond.freeRefs.all (fun p => ifaceSyms.contains p.1) then
+                  return fail s!"child {sub.instName} assumption {ca.name} is not an interface expression"
+                let oName := s!"_obl_{childPfx}{ca.name}_t{t}"
+                lines := lines.push s!"(define-fun {oName} () Bool {emitExprWithRef childRef ca.cond.opt})"
+                childAssumptions := oName :: childAssumptions
+                cycleObligations := cycleObligations.push oName
+              let legal := s!"_contract_legal_{childPfx}t{t}"
+              if t != 0 then
+                childAssumptions := s!"_contract_legal_{childPfx}t{t - 1}" :: childAssumptions
+              lines := lines.push s!"(define-fun {legal} () Bool {contractAnd childAssumptions})"
+              for ca in cm.asserts do
+                if ca.cond.freeRefs.all (fun p => ifaceSyms.contains p.1) then
+                  let gName := s!"_guar_{childPfx}{ca.name}_t{t}"
+                  let guarantee := emitExprWithRef childRef ca.cond.opt
+                  lines := lines.push s!"(define-fun {gName} () Bool (=> {legal} {guarantee}))"
+                  cycleContext := gName :: cycleContext
+            | none => return fail s!"child module {sub.moduleName} not found"
       for a in topMod.assumes do
         let aName := s!"_assume_{a.name}_t{t}"
         lines := lines.push s!"(define-fun {aName} () Bool {emitExprWithRef refFn a.cond.opt})"
@@ -889,7 +1111,7 @@ private def emitCompositionalQuery (d : HDesign) (cycles : Nat) (induction : Boo
     else
       lines := lines.push s!"(assert (or {String.intercalate " " targetBad.toList}))"
     lines := lines.push "(check-sat)"
-    String.intercalate "\n" lines.toList ++ "\n"
+    guardScript (String.intercalate "\n" lines.toList ++ "\n")
 
 /-- Check parent assertions and child assumptions from the parent's declared initial state.
     Each candidate violation uses the environment assumptions and child contracts through
@@ -920,7 +1142,7 @@ def emitExprEquivCEC {t : HType} (name : String) (inputs : List PortDecl)
   lines := lines.push s!"(define-fun _rhs () {smtSort t} {emitExprWithRef id rhs})"
   lines := lines.push "(assert (not (= _lhs _rhs)))"
   lines := lines.push "(check-sat)"
-  String.intercalate "\n" lines.toList ++ "\n"
+  guardScript (String.intercalate "\n" lines.toList ++ "\n")
 
 /-- **Module-Level Combinational Equivalence Checking (CEC)**:
     Proves two combinational wire-DAG `HModule`s `m1` and `m2` (sharing the same input ports)
@@ -954,6 +1176,6 @@ def emitModuleEquivCEC (name : String) (m1 m2 : HModule) (outName : String) : St
     lines := lines.push s!"; ERROR: output '{outName}' missing in module(s)"
     lines := lines.push "(assert true)"
   lines := lines.push "(check-sat)"
-  String.intercalate "\n" lines.toList ++ "\n"
+  guardScript (String.intercalate "\n" lines.toList ++ "\n")
 
 end LambdaHDL.Backend.SMT2

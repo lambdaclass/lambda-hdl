@@ -127,32 +127,140 @@ private def checkRefsInScope (ctx : String) (scope : List (String × HType))
       if declTy != ty then
         throw s!"[{ctx}] Type mismatch on '{name}': expected {repr declTy}, got {repr ty}"
 
-/-- Check that combinational wire & `combLUT` dependencies form an acyclic DAG AND that
-    local wires are declared in topological order (no forward wire references!). -/
-private def checkWireAcyclic (m : HModule) : Except String Unit := do
-  let wireNames := m.wires.map (·.name)
-  -- 1. Reject forward or self wire references so Lean single/two-pass sweep, SMT2, CppSim, and RTL agree 100%!
-  let mut declared : List String := []
-  for w in m.wires do
-    for (rnm, _) in w.expr.freeRefs do
-      if wireNames.contains rnm && !declared.contains rnm then
-        throw s!"[{m.name}] Wire '{w.name}' has forward or cyclic reference to '{rnm}' (must declare '{rnm}' first)"
-    declared := w.name :: declared
-  -- 2. Check combinational acyclicity across wires + `combLUT` read ports
+/-- Zero-width bitvectors (`bv 0`) and empty vectors (`vec 0 _`) cannot be emitted portably
+    (SystemVerilog has no 0-bit logic, FIRRTL `UInt<0>` semantics differ between tools, and the
+    backends clamp widths to 1), so they are rejected everywhere. -/
+def _root_.LambdaHDL.HType.hasZeroWidth : HType → Bool
+  | .bit      => false
+  | .bv w     => w == 0
+  | .vec n el => n == 0 || el.hasZeroWidth
+
+/-- Does any (sub-)expression of `e` (including its own result type) have zero width? -/
+partial def exprHasZeroWidth {t : HType} (e : HExpr t) : Bool :=
+  t.hasZeroWidth || (match e with
+    | .litBit _ => false
+    | .litBV _ => false
+    | .ref _ _ => false
+    | .bNot a => exprHasZeroWidth a
+    | .bvNot a => exprHasZeroWidth a
+    | .bvSlice a _ _ => exprHasZeroWidth a
+    | .bvZext a _ => exprHasZeroWidth a
+    | .bvSext a _ => exprHasZeroWidth a
+    | .vecGet a _ => exprHasZeroWidth a
+    | .bAnd a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bOr a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bXor a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvAdd a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvSub a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvMul a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvAnd a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvOr a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvXor a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvShl a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvShr a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvAshr a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvEq a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvUlt a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvSlt a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .bvCat a b => exprHasZeroWidth a || exprHasZeroWidth b
+    | .mux c a b => exprHasZeroWidth c || exprHasZeroWidth a || exprHasZeroWidth b
+    | .vecLit (n := n) elems => (List.finRange n).any fun i => exprHasZeroWidth (elems i)
+    | .vecIdx _ v ix => exprHasZeroWidth v || exprHasZeroWidth ix)
+
+/-- Combinational support of a module's outputs: for every output port, the list of input ports
+    it depends on WITHOUT crossing a register or `syncBRAM` latch (through wires, `combLUT` reads,
+    and recursively through child submodules). Unknown children (or exhausted `fuel`) are treated
+    conservatively: every child output depends on every child input. -/
+def combOutputSupport (fuel : Nat) (lookupMod : String → Option HModule) (m : HModule) :
+    List (String × List String) :=
+  let childSupport (sub : SubModInst) : String → List String :=
+    match fuel with
+    | 0 => fun _ => sub.inWires.map (·.portName)
+    | fuel' + 1 =>
+      match lookupMod sub.moduleName with
+      | none => fun _ => sub.inWires.map (·.portName)
+      | some cm =>
+        let sup := combOutputSupport fuel' lookupMod cm
+        fun o => ((sup.find? (·.1 == o)).map (·.2)).getD []
+  -- node := (name, referenced signal names)
+  let nodes : List (String × List String) :=
+    (m.wires.map fun w => (w.name, w.expr.freeRefs.map (·.1))) ++
+    (m.mems.flatMap fun mem =>
+      match mem.kind with
+      | .combLUT =>
+        (mem.name ++ "_rdata", mem.rAddr.freeRefs.map (·.1)) ::
+          mem.extraReads.map fun rp => (s!"{mem.name}_{rp.suffix}_rdata", rp.rAddr.freeRefs.map (·.1))
+      | .syncBRAM => []) ++
+    (m.submods.flatMap fun sub =>
+      let sup := childSupport sub
+      sub.outPorts.map fun op =>
+        let ports := sup op.name
+        (sub.instName ++ "_" ++ op.name,
+          (sub.inWires.filter fun iw => ports.contains iw.portName).flatMap fun iw => iw.expr.freeRefs.map (·.1)))
+  let inputNames := m.inputs.map (·.name)
+  let depsOf (tbl : List (String × List String)) (nm : String) : List String :=
+    if inputNames.contains nm then [nm] else ((tbl.find? (·.1 == nm)).map (·.2)).getD []
+  let step (tbl : List (String × List String)) : List (String × List String) :=
+    nodes.map fun (nm, refs) => (nm, (refs.flatMap (depsOf tbl)).eraseDups)
+  let tbl := (List.range (nodes.length + 1)).foldl (fun t _ => step t) []
+  m.outputs.map fun o => (o.name, (o.expr.freeRefs.flatMap fun p => depsOf tbl p.1).eraseDups)
+
+/-- Per-port combinational dependency nodes `(<inst>_<out>, referenced parent signals)` of the
+    submodule instances of `m` (an output only depends on the inputs in its child's support). -/
+def subOutputDeps (m : HModule) (lookupMod : String → Option HModule) (fuel : Nat) :
+    List (String × List String) :=
+  m.submods.flatMap fun sub =>
+    let sup : String → List String :=
+      match fuel with
+      | 0 => fun _ => sub.inWires.map (·.portName)
+      | fuel' + 1 =>
+        match lookupMod sub.moduleName with
+        | none => fun _ => sub.inWires.map (·.portName)
+        | some cm =>
+          let tbl := combOutputSupport fuel' lookupMod cm
+          fun o => ((tbl.find? (·.1 == o)).map (·.2)).getD []
+    sub.outPorts.map fun op =>
+      let ports := sup op.name
+      (sub.instName ++ "_" ++ op.name,
+        (sub.inWires.filter fun iw => ports.contains iw.portName).flatMap fun iw => iw.expr.freeRefs.map (·.1))
+
+/-- Boolean topological-order check on a wire list: no wire reads its own name or the name of any
+    later wire. Proved equivalent to `DCE.TopSorted` (`DCE.topSortedB_iff`); `checkModule` runs it
+    first, so acceptance implies `TopSorted m.wires` (`DCE.checkModule_topSorted`). -/
+def topSortedB : List WireDecl → Bool
+  | [] => true
+  | w :: ws => (w :: ws).all (fun w' => w.expr.freeRefs.all (fun p => p.1 != w'.name)) && topSortedB ws
+
+/-- Error message for the first wire violating `topSortedB` (diagnostics only). -/
+def forwardRefMsg (modName : String) : List WireDecl → String
+  | [] => s!"[{modName}] Wire list is not topologically sorted"
+  | w :: ws =>
+    match w.expr.freeRefs.find? (fun p => (w :: ws).any (·.name == p.1)) with
+    | some (rnm, _) =>
+      s!"[{modName}] Wire '{w.name}' has forward or cyclic reference to '{rnm}' (must declare '{rnm}' first)"
+    | none => forwardRefMsg modName ws
+
+/-- Check that combinational wire, `combLUT` read-port, AND submodule output -> input dependencies
+    form an acyclic DAG. Submodule outputs are tracked per port using the child's combinational
+    support (`combOutputSupport`), so only TRUE combinational cycles are rejected. -/
+private def checkWireAcyclic (m : HModule) (lookupMod : String → Option HModule) (fuel : Nat) :
+    Except String Unit := do
+  -- (Forward / self wire references are rejected up front by `topSortedB` in `checkModule`.)
+  -- Check combinational acyclicity across wires + `combLUT` read ports + submodule outputs
   let combMemDeps : List (String × List String) :=
     m.mems.flatMap fun mem =>
       match mem.kind with
       | .combLUT =>
-        let r0 := (mem.name ++ "_rdata", (mem.rAddr.freeRefs.map (·.1)).filter wireNames.contains)
+        let r0 := (mem.name ++ "_rdata", mem.rAddr.freeRefs.map (·.1))
         let rExtra := mem.extraReads.map fun rp =>
-          (s!"{mem.name}_{rp.suffix}_rdata", (rp.rAddr.freeRefs.map (·.1)).filter wireNames.contains)
+          (s!"{mem.name}_{rp.suffix}_rdata", rp.rAddr.freeRefs.map (·.1))
         r0 :: rExtra
       | .syncBRAM => []
-  let combMemNames := combMemDeps.map (·.1)
-  let allNodes : List (String × List String) :=
-    (m.wires.map fun w =>
-      (w.name, (w.expr.freeRefs.map (·.1)).filter fun n => wireNames.contains n || combMemNames.contains n))
-    ++ combMemDeps
+  let rawNodes : List (String × List String) :=
+    (m.wires.map fun w => (w.name, w.expr.freeRefs.map (·.1))) ++ combMemDeps ++
+      subOutputDeps m lookupMod fuel
+  let nodeNames := rawNodes.map (·.1)
+  let allNodes := rawNodes.map fun (nm, deps) => (nm, deps.filter nodeNames.contains)
   let rec peel (fuel : Nat) (resolved : List String) (remaining : List (String × List String)) : Except String Unit :=
     match fuel with
     | 0 =>
@@ -173,8 +281,55 @@ private def checkWireAcyclic (m : HModule) : Except String Unit := do
           peel fuel' resolved' remaining'
   peel (allNodes.length + 1) [] allNodes
 
+private def isReadOnlyMem (mem : MemDecl) : Bool :=
+  match mem.wEn.opt with
+  | .litBit false => true
+  | _             => false
+
+/-- Reject zero-width types anywhere in a module (ports, state, memories, and every expression). -/
+private def checkNoZeroWidth (m : HModule) : Except String Unit := do
+  let bad (ctx : String) : Except String Unit :=
+    throw s!"[{m.name}] Zero-width type in {ctx} (bv 0 / vec 0 are not supported by the backends)"
+  for p in m.inputs do if p.ty.hasZeroWidth then bad s!"input '{p.name}'"
+  for o in m.outputs do
+    if o.ty.hasZeroWidth || exprHasZeroWidth o.expr then bad s!"output '{o.name}'"
+  for r in m.regs do if r.ty.hasZeroWidth then bad s!"register '{r.name}'"
+  for w in m.wires do
+    if w.ty.hasZeroWidth || exprHasZeroWidth w.expr then bad s!"wire '{w.name}'"
+  for mem in m.mems do
+    if mem.addrWidth == 0 || mem.dataWidth == 0 then bad s!"memory '{mem.name}' (addrWidth/dataWidth)"
+    let strbBad := match mem.wStrb with | some e => exprHasZeroWidth e | none => false
+    if exprHasZeroWidth mem.rAddr || exprHasZeroWidth mem.rEn || exprHasZeroWidth mem.wEn ||
+       exprHasZeroWidth mem.wAddr || exprHasZeroWidth mem.wData || strbBad ||
+       mem.extraReads.any (fun rp => exprHasZeroWidth rp.rAddr || exprHasZeroWidth rp.rEn) then
+      bad s!"memory '{mem.name}' port expression"
+  for sub in m.submods do
+    for iw in sub.inWires do
+      if iw.ty.hasZeroWidth || exprHasZeroWidth iw.expr then bad s!"submodule '{sub.instName}.{iw.portName}'"
+    for op in sub.outPorts do if op.ty.hasZeroWidth then bad s!"submodule '{sub.instName}.{op.name}'"
+  for bb in m.blackboxes do
+    for iw in bb.inWires do
+      if iw.ty.hasZeroWidth || exprHasZeroWidth iw.expr then bad s!"blackbox '{bb.instName}.{iw.portName}'"
+    for op in bb.outPorts do if op.ty.hasZeroWidth then bad s!"blackbox '{bb.instName}.{op.name}'"
+  for r in m.rules do
+    if exprHasZeroWidth r.guard then bad s!"rule '{r.name}' guard"
+    for u in r.updates do
+      match u with
+      | .setReg _ ty v => if ty.hasZeroWidth || exprHasZeroWidth v then bad s!"rule '{r.name}' update"
+      | .setVecElem _ _ _ _ el ix v =>
+        if el.hasZeroWidth || exprHasZeroWidth ix || exprHasZeroWidth v then bad s!"rule '{r.name}' update"
+  for a in m.asserts do if exprHasZeroWidth a.cond then bad s!"assert '{a.name}'"
+  for a in m.assumes do if exprHasZeroWidth a.cond then bad s!"assume '{a.name}'"
+  for c in m.covers do if exprHasZeroWidth c.cond then bad s!"cover '{c.name}'"
+
 /-- Statically check a single `HModule` for well-formedness. -/
-def checkModule (m : HModule) : Except String Unit := do
+def checkModule (m : HModule) (lookupMod : String → Option HModule := fun _ => none)
+    (fuel : Nat := 16) : Except String Unit := do
+  -- Reject forward or self wire references so Lean sweeps, SMT2, CppSim, and RTL agree.
+  -- This runs first so that `DCE.checkModule_topSorted` can read it off acceptance.
+  if !topSortedB m.wires then
+    throw (forwardRefMsg m.name m.wires)
+  checkNoZeroWidth m
   let scope := moduleSymbolTable m
   let allNames := scope.map (·.1)
   if let some dup := findDup allNames then
@@ -190,11 +345,15 @@ def checkModule (m : HModule) : Except String Unit := do
   -- Check wires & combinational acyclicity
   for w in m.wires do
     checkRefsInScope s!"{m.name}.wire.{w.name}" scope w.expr.freeRefs
-  checkWireAcyclic m
+  checkWireAcyclic m lookupMod fuel
   -- Check memories (including extra read ports & byte-multiple write strobe invariant)
   for mem in m.mems do
     if mem.wStrb.isSome && (mem.dataWidth < 8 || mem.dataWidth % 8 != 0) then
       throw s!"[{m.name}.mem.{mem.name}] Byte-masked write strobe requires dataWidth >= 8 and divisible by 8 (got {mem.dataWidth})"
+    -- `initData` is only portable for read-only ROMs: FIRRTL `mem` has no initializer and CIRCT
+    -- lowering would silently drop the contents of a writable RAM.
+    if !mem.initData.isEmpty && !isReadOnlyMem mem then
+      throw s!"[{m.name}.mem.{mem.name}] initData is only allowed on read-only ROMs (wEn must be constant false)"
     let extraRefs := mem.extraReads.flatMap fun rp => rp.rAddr.freeRefs ++ rp.rEn.freeRefs
     let strbRefs  := match mem.wStrb with | some s => s.freeRefs | none => []
     checkRefsInScope s!"{m.name}.mem.{mem.name}" scope
@@ -244,13 +403,32 @@ def checkDesign (d : HDesign) : Except String Unit := do
     throw s!"[Design] Duplicate module name '{dupMod}'"
   if d.findModule d.top |>.isNone then
     throw s!"[Design] Top module '{d.top}' not found"
+  -- Blackbox `extmodule` clock/reset ports are named after the FIRST instantiating parent's
+  -- domain, so every instantiating parent must use the same clock/reset names.
+  let mut bbClk : List (String × (String × String)) := []
   for m in d.modules do
-    checkModule m
+    for bb in m.blackboxes do
+      if bb.hasClock then
+        match bbClk.find? (·.1 == bb.moduleName) with
+        | none => bbClk := (bb.moduleName, (m.domain.clkName, m.domain.rstName)) :: bbClk
+        | some (_, (c, r)) =>
+          if c != m.domain.clkName || r != m.domain.rstName then
+            throw s!"[{m.name}.{bb.instName}] Blackbox '{bb.moduleName}' instantiated with clock/reset '{m.domain.clkName}'/'{m.domain.rstName}' but elsewhere with '{c}'/'{r}'"
+  for m in d.modules do
+    checkModule m d.findModule (d.modules.length + 1)
     for sub in m.submods do
       match d.findModule sub.moduleName with
       | none =>
         throw s!"[{m.name}] Submodule '{sub.instName}' references unknown module '{sub.moduleName}'"
       | some cm =>
+        -- Children are clocked by the parent's PRIMARY domain, connected BY NAME and WITHOUT
+        -- polarity adaptation: reject any mismatch instead of mis-wiring clock/reset.
+        if !cm.extraDomains.isEmpty then
+          throw s!"[{m.name}.{sub.instName}] Child '{cm.name}' has extra clock domains; multi-clock children are not supported as submodules"
+        if cm.domain.clkName != m.domain.clkName || cm.domain.rstName != m.domain.rstName then
+          throw s!"[{m.name}.{sub.instName}] Child '{cm.name}' clock/reset ports '{cm.domain.clkName}'/'{cm.domain.rstName}' differ from parent '{m.domain.clkName}'/'{m.domain.rstName}'"
+        if cm.domain.resetActiveHigh != m.domain.resetActiveHigh then
+          throw s!"[{m.name}.{sub.instName}] Child '{cm.name}' reset polarity differs from parent (resetActiveHigh {cm.domain.resetActiveHigh} vs {m.domain.resetActiveHigh})"
         -- Verify every child input is connected with matching type
         for cp in cm.inputs do
           match sub.inWires.find? (fun iw => iw.portName == cp.name) with

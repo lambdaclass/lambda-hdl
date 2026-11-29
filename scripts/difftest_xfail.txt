@@ -1,0 +1,17 @@
+# Known failures for `make difftest`:  <case> <backend> <categories>
+# Regenerate with `python3 -I scripts/difftest.py --xfail /dev/null --write-xfail FILE`, review
+# the diff, and only ever *shrink* this list as emitter fixes land (an entry that now passes is
+# reported as XPASS and fails the target until it is removed).
+#
+# Currently EMPTY: every previously listed divergence is fixed.
+#   dir_DirVecIdxMod / dir_DirNarrowIdx / dir_DirLut   Verilog idxW-truncated, exactly-sized indices
+#   dir_DirNarrowIdx                                   FIRRTL pad(rem(..)) before bits()
+#   dir_DirAssertLowRst                                FIRRTL assert enable respects active-low reset
+#   dir_DirRamInit                                     Verilog+FIRRTL syncBRAM read latch cleared by reset
+#   dir_DirW1Ext                                       Verilog 1-bit slice/sext temps are packed vectors
+#   dir_DirCombChain                                   stepModule/CppSim/SMT2 dependency-ordered combLUT chains
+#   dir_DirStrb8                                       Verilog strobe temp is a packed vector
+#   dir_DirHugeShr                                     FIRRTL saturating dshr; Lean eval bvShlSat (huge shifts)
+#   dir_DirLut                                         CppSim emits no unused combLUT read locals
+# Writable-RAM/combLUT initData and zero-width types are now rejected by Check
+# (Directed.rejected: dir_DirLutInit, dir_DirRamInitData, dir_DirZeroCat must be rejected).
