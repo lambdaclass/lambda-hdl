@@ -31,6 +31,8 @@ jobs:
           restore-keys: lake-${{ runner.os }}-
       - name: Build, audit axioms, generate artifacts, run firtool
         run: nix develop --command make audit firtool
+      - name: Emitter differential tests vs. Lean semantics (difftest)
+        run: nix develop --command make -o build difftest
       - uses: actions/upload-artifact@v4
         with:
           name: gen
@@ -38,7 +40,7 @@ jobs:
           retention-days: 7
 
   formal:
-    name: Z3 BMC / k-induction / Spacer / mutants
+    name: Z3 BMC / k-induction / Spacer / mutants & backend regressions
     needs: lean
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -48,7 +50,7 @@ jobs:
       - uses: DeterminateSystems/magic-nix-cache-action@main
       - uses: actions/download-artifact@v4
         with: { name: gen, path: gen }
-      - run: nix develop --command make -o build -o gen bmc
+      - run: nix develop --command make -o build -o gen bmc regress
 
   lec:
     name: Unbounded RTL & gate-level LEC, ECP5 P&R, bitstream
@@ -88,7 +90,7 @@ jobs:
       - run: nix develop --command make -o build -o gen -o firtool cppsim verilator arcilator
 
   synth:
-    name: Yosys Xilinx XC7 synthesis
+    name: Yosys XC7 synthesis & UltraScale+ primitives / XDC
     needs: lean
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -98,4 +100,4 @@ jobs:
       - uses: DeterminateSystems/magic-nix-cache-action@main
       - uses: actions/download-artifact@v4
         with: { name: gen, path: gen }
-      - run: nix develop --command make -o build -o gen -o firtool yosys
+      - run: nix develop --command make -o build -o gen -o firtool yosys xilinx
