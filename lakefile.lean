@@ -10,3 +10,6 @@ lean_lib «LambdaHDL» where
 
 lean_exe «lambda-hdl-gen» where
   root := `LambdaHDL.Main
+
+lean_exe «lambda-hdl-difftest» where
+  root := `LambdaHDL.DiffTest
