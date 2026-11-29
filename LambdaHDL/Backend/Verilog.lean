@@ -550,6 +550,29 @@ def emitDesign (d : HDesign) : String :=
 def emitSingleModule (m : HModule) : String :=
   emitDesign { top := m.name, modules := [m] }
 
+/-- Clock domain of a signal name in `m` (registers, inputs, wires, memory read data). -/
+private def signalDomain (m : HModule) (nm : String) : String :=
+  match m.regs.find? (·.name == nm) with
+  | some r => (m.findDomain r.domain).name
+  | none =>
+    match m.inputs.find? (·.name == nm) with
+    | some p => (m.findDomain p.domain).name
+    | none =>
+      match m.wires.find? (·.name == nm) with
+      | some w => (m.findDomain w.domain).name
+      | none =>
+        match m.mems.find? (fun mem => nm.startsWith (mem.name ++ "_") && nm.endsWith "_rdata") with
+        | some mem => (m.findDomain mem.domain).name
+        | none => m.domain.name
+
+/-- A `cdcSync` register is a FIRST synchronizer stage iff some update of it reads a signal from a
+    different clock domain (the asynchronous capture). Later stages (e.g. `_s2 <= _s1`) only read
+    same-domain synchronizer flops and MUST stay timed. -/
+private def isFirstSyncStage (m : HModule) (r : RegDecl) : Bool :=
+  let rd := (m.findDomain r.domain).name
+  m.rules.any fun rule => rule.updates.any fun u =>
+    u.targetName == r.name && u.freeRefs.any fun (nm, _) => signalDomain m nm != rd
+
 /-- Emit standard Synopsys `.sdc` timing & CDC false-path constraints for a multi-clock `HModule`. -/
 def emitSDCConstraints (m : HModule) (defaultPeriodNs : String := "10.0") : String := Id.run do
   let mut lines : Array String := #[
@@ -561,8 +584,10 @@ def emitSDCConstraints (m : HModule) (defaultPeriodNs : String := "10.0") : Stri
   if m.allDomains.length > 1 then
     let groups := m.allDomains.map fun d => s!"-group [get_clocks {d.clkName}]"
     lines := lines.push s!"set_clock_groups -asynchronous {String.intercalate " " groups}"
+  -- Only the asynchronous path INTO each first synchronizer stage is a false path;
+  -- stage1 -> stage2 (and later) paths stay fully timed.
   for r in m.regs do
-    if r.cdcSync && !r.name.endsWith "_s2" && !r.name.endsWith "_ff2" then
+    if r.cdcSync && isFirstSyncStage m r then
       lines := lines.push s!"set_false_path -to [get_pins -hier *{svIdent r.name}_reg*/D]"
   String.intercalate "\n" lines.toList ++ "\n"
 
@@ -577,12 +602,13 @@ def emitXDCConstraints (m : HModule) (defaultPeriodNs : String := "10.0") : Stri
   if m.allDomains.length > 1 then
     let groups := m.allDomains.map fun d => s!"-group [get_clocks {d.clkName}]"
     lines := lines.push s!"set_clock_groups -asynchronous {String.intercalate " " groups}"
+  -- ASYNC_REG on EVERY synchronizer stage; false path ONLY into the first stage's D pins
+  -- (the stage1 -> stage2 metastability-settling path must remain timed).
   for r in m.regs do
     if r.cdcSync then
-      lines := lines.push s!"set_property ASYNC_REG TRUE [get_cells -hier -filter \{NAME =~ *{svIdent r.name}*}]"
-      if !r.name.endsWith "_s2" && !r.name.endsWith "_ff2" then
+      lines := lines.push s!"set_property ASYNC_REG TRUE [get_cells -hier -filter \{NAME =~ *{svIdent r.name}_reg*}]"
+      if isFirstSyncStage m r then
         lines := lines.push s!"set_false_path -to [get_pins -hier *{svIdent r.name}_reg*/D]"
-      lines := lines.push s!"set_false_path -to [get_cells -hier -filter \{NAME =~ *{svIdent r.name}*}]"
   String.intercalate "\n" lines.toList ++ "\n"
 
 end LambdaHDL.Backend.Verilog

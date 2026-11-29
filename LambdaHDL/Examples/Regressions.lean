@@ -368,6 +368,65 @@ def refusals : List (String × String) := [
           { regReentrantTop with asserts := [{ name := "t", cond := .litBit true, msg := "trivial" }] }] } 2)
 ]
 
+/-! ## Blackbox parameters & CDC timing constraints -/
+
+/-- Two instances of the SAME blackbox primitive with DIFFERENT parameters: FIRRTL must emit two
+    `extmodule`s (shared `defname`) so firtool instantiates each with its own `WIDTH`. -/
+def regBBParams : HModule :=
+  let bb (inst w : String) : BlackBoxInst :=
+    { instName := inst, moduleName := "VendorDly", params := [("WIDTH", w)],
+      inWires := [{ portName := "d", ty := .bit, expr := bitRef "a" }], outPorts := [{ name := "q", ty := .bit }] }
+  { name := "RegBBParams", inputs := [inBit "a"], blackboxes := [bb "u_a" "4", bb "u_b" "8"]
+    outputs := [{ name := "y", ty := .bit, expr := .bXor (bitRef "u_a_q") (bitRef "u_b_q") }] }
+
+/-- 2-FF synchronizer whose stage names do NOT follow a `_s1`/`_s2` convention: the false path
+    must target only the FIRST stage (`meta`, captured from domain `src`), never `stable`. -/
+def regCDCStages : HModule :=
+  { name := "RegCDCStages", extraDomains := [ClockDomain.mkNamed "src" "src_clk" "src_rst"]
+    inputs := [{ name := "x", ty := .bit, domain := "src" }]
+    regs := [{ name := "src_r", ty := .bit, init := false, domain := "src" },
+             { name := "meta", ty := .bit, init := false, cdcSync := true },
+             { name := "stable", ty := .bit, init := false, cdcSync := true }]
+    rules := [{ name := "cap_src", guard := .litBit true, domain := "src",
+                updates := [.setReg "src_r" .bit (bitRef "x")] },
+              { name := "sync", guard := .litBit true, cdcAllowed := true,
+                updates := [.setReg "meta" .bit (bitRef "src_r"), .setReg "stable" .bit (bitRef "meta")] }]
+    outputs := [{ name := "y", ty := .bit, expr := bitRef "stable" }] }
+
+private def countSub (s needle : String) : Nat := (s.splitOn needle).length - 1
+
+/-- Lean-side checks for blackbox parameter sets and CDC constraints; returns report lines. -/
+def checkBBAndConstraints (rd : System.FilePath) : IO (Array String) := do
+  let mut ok : Array String := #[]
+  let bbD : HDesign := { top := regBBParams.name, modules := [regBBParams] }
+  match Check.checkDesign bbD with
+  | .error e => throw <| IO.userError s!"[regress] RegBBParams rejected: {e}"
+  | .ok () => pure ()
+  let fir := Backend.FIRRTL.emitDesign bbD
+  if countSub fir "defname = VendorDly" != 2 || countSub fir "parameter WIDTH = 4" != 1 ||
+     countSub fir "parameter WIDTH = 8" != 1 then
+    throw <| IO.userError "[regress] FIRRTL did not emit one extmodule per blackbox parameter set"
+  IO.FS.writeFile (rd / "RegBBParams.fir") fir
+  IO.FS.writeFile (rd / "RegBBParams.sv") (Backend.Verilog.emitDesign bbD)
+  ok := ok.push "[BBPARAM OK] RegBBParams: 2 extmodules (WIDTH=4, WIDTH=8), defname VendorDly"
+  match Check.checkModule regCDCStages with
+  | .error e => throw <| IO.userError s!"[regress] RegCDCStages rejected: {e}"
+  | .ok () => pure ()
+  let xdc := Backend.Verilog.emitXDCConstraints regCDCStages
+  let sdc := Backend.Verilog.emitSDCConstraints regCDCStages
+  for (nm, txt) in [("XDC", xdc), ("SDC", sdc)] do
+    let fps := (txt.splitOn "\n").filter (·.startsWith "set_false_path")
+    if fps.any (fun l => countSub l "stable" > 0) then
+      throw <| IO.userError s!"[regress] {nm}: false path on second synchronizer stage 'stable' (stage1->stage2 untimed)"
+    if !fps.any (fun l => countSub l "meta_reg" > 0) then
+      throw <| IO.userError s!"[regress] {nm}: missing false path into first synchronizer stage 'meta'"
+  if countSub xdc "ASYNC_REG TRUE" != 2 then
+    throw <| IO.userError "[regress] XDC: ASYNC_REG must be set on both synchronizer stages"
+  IO.FS.writeFile (rd / "RegCDCStages.xdc") xdc
+  IO.FS.writeFile (rd / "RegCDCStages.sdc") sdc
+  ok := ok.push "[CDC-CONSTRAINT OK] RegCDCStages: false path only into first stage, ASYNC_REG on both"
+  return ok
+
 /-- Run all regressions: write artifacts under `outDir/regress` and assert Lean-side checks. -/
 def runRegressions (outDir : System.FilePath) : IO Unit := do
   let rd := outDir / "regress"
@@ -432,6 +491,7 @@ def runRegressions (outDir : System.FilePath) : IO Unit := do
   | other => throw <| IO.userError s!"[regress] SMT2 self-check missed an undefined symbol (got {repr other})"
   if !(Backend.SMT2.guardScript "(set-logic QF_ABV)\n(assert x)\n(check-sat)\n").startsWith "; ERROR" then
     throw <| IO.userError "[regress] guardScript did not fail closed"
+  okLines := okLines ++ (← checkBBAndConstraints rd)
   -- Positive control: port-level submodule re-entry is accepted (only TRUE cycles rejected)
   okLines := okLines.push "[ACCEPT OK] RegReentrant (port-level re-entry is not a cycle)"
   let wr (f : String) (xs : Array String) := IO.FS.writeFile (rd / f) (String.intercalate "\n" xs.toList ++ "\n")

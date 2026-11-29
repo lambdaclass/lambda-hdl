@@ -175,6 +175,13 @@ regress: gen
 	  if [ "$$out" != "sat" ]; then echo "[FAIL] z3 $$f -> '$$out' (expected sat)"; exit 1; fi; \
 	  echo "  [Z3]  $$f -> sat (Spacer invariant)"; \
 	done
+	@firtool --format=fir --disable-all-randomization --strip-debug-info gen/regress/RegBBParams.fir -o gen/regress/RegBBParams_firtool.sv
+	@for p in 'WIDTH(4)' 'WIDTH(8)'; do \
+	  grep -q "$$p" gen/regress/RegBBParams_firtool.sv || { echo "[FAIL] firtool SV lost blackbox parameter $$p"; exit 1; }; \
+	  grep -q "$$p" gen/regress/RegBBParams.sv || { echo "[FAIL] direct SV lost blackbox parameter $$p"; exit 1; }; \
+	done
+	@test $$(grep -c "VendorDly" gen/regress/RegBBParams_firtool.sv) -ge 2 || { echo "[FAIL] firtool SV does not instantiate VendorDly twice"; exit 1; }
+	@echo "  [BB]  firtool + direct SV instantiate VendorDly with WIDTH=4 and WIDTH=8"
 	@rm -f gen/regress/refusal_selftest.smt2
 	@if lake exe lambda-hdl-gen --refusal-selftest > sim/obj_regress/refusal.log 2>&1; then \
 	  echo "[FAIL] generator exited 0 on a refused SMT2 script"; exit 1; fi
