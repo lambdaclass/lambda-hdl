@@ -54,21 +54,55 @@ verilator: firtool
 	  -pthread -o sim/obj_direct_DualCoreTop/run_direct
 	./sim/obj_direct_DualCoreTop/run_direct
 
+# Positive Z3 proofs (each must be exactly `unsat`).
+BMC_POS := SkidBuffer32_bmc SkidBuffer32_kind SkidBuffer64_bmc SkidBuffer64_kind GuardedFIFO4_bmc GuardedFIFO4_kind \
+  GuardedFIFO8_bmc GuardedFIFO8_kind GuardedFIFO16_bmc GuardedFIFO16_kind SplitToAXI4Bridge_bmc SplitToAXI4Bridge_kind \
+  SplitToAXI4Bridge_func_bmc SplitToAXI4Bridge_func_kind AXI4LiteCSR_bmc AXI4LiteCSR_kind AXI4LiteCSR_func_bmc \
+  AXI4LiteCSR_func_kind AXI4Mux4_bmc AXI4Mux4_kind AXI4Mux4_func_bmc AXI4Mux4_func_kind AXI4BurstDMA_bmc \
+  AXI4BurstDMA_kind AXISSkid32_bmc AXISSkid32_kind AXISWidthUp32to64_bmc AXISWidthUp32to64_kind \
+  AXISWidthUp32to64_func_bmc AXISWidthUp32to64_func_kind AXI4Crossbar2x2_bmc AXI4Crossbar2x2_kind \
+  AXI4Crossbar2x2_func_bmc AXI4Crossbar2x2_func_kind UARTTx_bmc UARTTx_kind SPIMaster_bmc SPIMaster_kind \
+  DirectMappedCache16_bmc DirectMappedCache16_refine_base DirectMappedCache16_refine_kind AsyncFIFO4_bmc \
+  AsyncFIFO4DualClk_queue_base AsyncFIFO4DualClk_queue_kind DualSkidTop_hier_bmc DualSkidTop_hier_kind \
+  ContractGate_bmc ContractGate_kind ContractWrap_comp_base ContractWrap_comp_kind CEC_VecMACCore_cse \
+  CEC_RRArb4_opt CEC_DeadWire_dce DiffOracle_GuardedFIFO4 DiffOracle_DirectMappedCache16 \
+  DiffOracle_ByteMaskBRAM256 DiffOracle_BVVecEdge
+BMC_KIND := $(filter %_kind,$(BMC_POS))
+# k-induction proofs that must need their induction hypotheses (fail if any is a one-step fact).
+# The remaining legacy *_kind files are only reported by scripts/check_induction.py.
+BMC_REQUIRE_INDUCTIVE := SplitToAXI4Bridge_func_kind AXI4LiteCSR_func_kind AXI4Mux4_func_kind \
+  AXISWidthUp32to64_func_kind AXI4Crossbar2x2_func_kind ContractGate_kind ContractWrap_comp_kind
+# Reachability covers are listed by the generator in gen/covers.list (one per HCover).
+BMC_COVERS := 55
+BMC_SPACER := Spacer_SkidBuffer32_chc Spacer_GuardedFIFO4_chc Spacer_UARTTx_chc Spacer_Stateless_chc
+BMC_MUTANTS := Mutant_SkidBuffer32_bug_bmc Mutant_DualSkidTop_hier_bmc Mutant_ContractGate_noassume_bmc \
+  Mutant_ContractBreakNext_comp_kind Mutant_ContractBreakAtReset_comp_base Mutant_ContractWrap_noguarantee_comp_kind \
+  Mutant_ContractWrap_unmasked_comp_base Mutant_AXI4Bridge_bug_bmc Mutant_SplitToAXI4Bridge_earlywlast_bmc \
+  Mutant_AXI4LiteCSR_lostwrite_bmc Mutant_AXI4Mux4_wrongid_bmc Mutant_AXISWidthUp32to64_swap_bmc \
+  Mutant_AXI4Crossbar2x2_droppedresp_bmc Mutant_AXI4BurstDMA_bug_bmc Mutant_UARTTx_bug_bmc \
+  Mutant_CacheStoreWithoutWrite Mutant_AsyncFIFO_DupRead_bmc Mutant_CEC_bug Mutant_CEC_DeadWire_dce \
+  Mutant_CEC_RRArb4_opt Mutant_WritableInitRAM_kind Mutant_BMCPrefixErase_bmc Mutant_HierChildAssume_bmc
+
 bmc: gen
 	@echo "=== Live Fail-Closed Z3 Formal Verification: BMC/k-Ind/Hier/Comp/BRAM, CEC & Diff Oracles (ALL UNSAT, rc=0!) ==="
-	@set -e; for f in SkidBuffer32_bmc SkidBuffer32_kind SkidBuffer64_bmc SkidBuffer64_kind GuardedFIFO4_bmc GuardedFIFO4_kind GuardedFIFO8_bmc GuardedFIFO8_kind GuardedFIFO16_bmc GuardedFIFO16_kind SplitToAXI4Bridge_bmc SplitToAXI4Bridge_kind AXI4LiteCSR_bmc AXI4LiteCSR_kind AXI4Mux4_bmc AXI4Mux4_kind AXI4BurstDMA_bmc AXI4BurstDMA_kind AXISSkid32_bmc AXISSkid32_kind AXISWidthUp32to64_bmc AXISWidthUp32to64_kind AXI4Crossbar2x2_bmc AXI4Crossbar2x2_kind UARTTx_bmc UARTTx_kind SPIMaster_bmc SPIMaster_kind DirectMappedCache16_bmc DirectMappedCache16_refine_base DirectMappedCache16_refine_kind AsyncFIFO4_bmc AsyncFIFO4DualClk_queue_base AsyncFIFO4DualClk_queue_kind DualSkidTop_hier_bmc DualSkidTop_hier_kind ContractGate_bmc ContractGate_kind ContractWrap_comp_base ContractWrap_comp_kind CEC_VecMACCore_cse CEC_RRArb4_opt CEC_DeadWire_dce DiffOracle_GuardedFIFO4 DiffOracle_DirectMappedCache16 DiffOracle_ByteMaskBRAM256 DiffOracle_BVVecEdge; do \
+	@set -e; for f in $(BMC_POS); do \
 	  out=$$(z3 gen/$$f.smt2 2>&1); rc=$$?; \
 	  echo "  [POS] z3 gen/$$f.smt2 -> $$out (rc=$$rc)"; \
 	  if [ $$rc -ne 0 ] || [ "$$out" != "unsat" ]; then echo "[FAIL] $$f returned rc=$$rc out='$$out' (expected exact unsat)!"; exit 1; fi; \
 	done
+	@echo "=== k-Induction strength audit: re-run each *_kind proof with its induction hypotheses removed ==="
+	@python3 -I scripts/check_induction.py --require-inductive $(BMC_REQUIRE_INDUCTIVE) -- $(patsubst %,gen/%.smt2,$(BMC_KIND))
 	@echo "=== Z3 HCover Reachability Witnesses (ALL MUST BE SAT, rc=0!) ==="
-	@set -e; for f in DirectMappedCache16_cover_hit DirectMappedCache16_cover_miss AsyncFIFO4DualClk_cover_2pops; do \
+	@test -s gen/covers.list || { echo "[FAIL] gen/covers.list missing or empty"; exit 1; }
+	@n=$$(grep -c . gen/covers.list); if [ "$$n" -ne $(BMC_COVERS) ]; then \
+	  echo "[FAIL] gen/covers.list lists $$n covers, expected $(BMC_COVERS)"; exit 1; fi
+	@set -e; for f in $$(cat gen/covers.list); do \
 	  out=$$(z3 gen/$$f.smt2 2>&1); rc=$$?; \
 	  echo "  [COV] z3 gen/$$f.smt2 -> $$out (rc=$$rc, reachable!)"; \
 	  if [ $$rc -ne 0 ] || [ "$$out" != "sat" ]; then echo "[FAIL] Cover $$f returned rc=$$rc out='$$out' (expected exact sat)!"; exit 1; fi; \
 	done
 	@echo "=== Z3 Spacer (IC3/PDR) Automatic Unbounded Invariant Synthesis (POS=sat, MUTANT=unsat, rc=0!) ==="
-	@set -e; for f in Spacer_SkidBuffer32_chc Spacer_GuardedFIFO4_chc Spacer_UARTTx_chc Spacer_Stateless_chc; do \
+	@set -e; for f in $(BMC_SPACER); do \
 	  out=$$(z3 gen/$$f.smt2 2>&1); rc=$$?; \
 	  echo "  [IC3] z3 Spacer gen/$$f.smt2 -> $$out (rc=$$rc, unbounded invariant synthesized!)"; \
 	  if [ $$rc -ne 0 ] || [ "$$out" != "sat" ]; then echo "[FAIL] Spacer $$f returned rc=$$rc out='$$out' (expected exact sat)!"; exit 1; fi; \
@@ -77,13 +111,13 @@ bmc: gen
 	  echo "  [IC3-NEG] z3 Spacer gen/Mutant_Spacer_SkidBuffer32_bug_chc.smt2 -> $$out (rc=$$rc, bug caught!)"; \
 	  if [ $$rc -ne 0 ] || [ "$$out" != "unsat" ]; then echo "[FAIL] Spacer mutant returned rc=$$rc out='$$out' (expected exact unsat)!"; exit 1; fi
 	@echo "=== Non-Vacuity & Adversarial Soundness Mutant Audit (ALL MUST BE SAT, rc=0!) ==="
-	@set -e; for f in Mutant_SkidBuffer32_bug_bmc Mutant_DualSkidTop_hier_bmc Mutant_ContractGate_noassume_bmc Mutant_ContractBreakNext_comp_kind Mutant_ContractBreakAtReset_comp_base Mutant_AXI4Bridge_bug_bmc Mutant_AXI4BurstDMA_bug_bmc Mutant_UARTTx_bug_bmc Mutant_CacheStoreWithoutWrite Mutant_AsyncFIFO_DupRead_bmc Mutant_CEC_bug Mutant_CEC_DeadWire_dce Mutant_CEC_RRArb4_opt Mutant_WritableInitRAM_kind Mutant_BMCPrefixErase_bmc Mutant_HierChildAssume_bmc; do \
+	@set -e; for f in $(BMC_MUTANTS); do \
 	  out=$$(z3 gen/$$f.smt2 2>&1); rc=$$?; \
 	  first=$$(printf '%s\n' "$$out" | head -n 1); \
 	  echo "  [NEG] z3 gen/$$f.smt2 -> $$first (rc=$$rc, bug caught!)"; \
 	  if [ $$rc -ne 0 ] || [ "$$first" != "sat" ]; then echo "[FAIL] Mutant $$f returned rc=$$rc out='$$out' (expected sat — soundness/vacuity risk!)"; exit 1; fi; \
 	done
-	@echo "=== ALL 47 UNSAT + 3 HCOVER + 4 SPACER IC3 + 17 MUTANTS/ADVERSARIAL PROBES PASSED (FAIL-CLOSED)! ==="
+	@echo "=== ALL $(words $(BMC_POS)) UNSAT ($(words $(BMC_REQUIRE_INDUCTIVE)) REQUIRED-INDUCTIVE) + $(BMC_COVERS) HCOVER + $(words $(BMC_SPACER)) SPACER IC3 + $(words $(BMC_MUTANTS)) MUTANTS + 1 SPACER MUTANT PASSED (FAIL-CLOSED)! ==="
 
 # Single-clock designs: unbounded Direct SV == CIRCT firtool SV equivalence (scripts/lec.py, ABC PDR).
 LEC_DESIGNS := PipelinedMAC4 GuardedFIFO4 GuardedFIFO8 GuardedFIFO16 SkidBuffer32 SkidBuffer64 RRArbiter4 \
