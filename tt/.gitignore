@@ -1,0 +1,13 @@
+# cocotb / simulation outputs
+test/sim_build/
+test/results.xml
+test/*.fst
+test/*.vcd
+test/__pycache__/
+# gate-level netlist copied in by `make asic` / the GDS action
+test/gate_level_netlist.v
+# LibreLane / Tiny Tapeout GDS action outputs
+runs/
+tt_submission/
+src/user_config.json
+src/config_merged.json

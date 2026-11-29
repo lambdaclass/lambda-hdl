@@ -10,3 +10,6 @@ result
 
 __pycache__/
 *.pyc
+
+# sky130 PDK + pinned tt-support-tools downloaded by scripts/asic/fetch_*.sh
+.pdk/

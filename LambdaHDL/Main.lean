@@ -9,6 +9,7 @@ import LambdaHDL.Examples.Showcase
 import LambdaHDL.Examples.CacheRefinement
 import LambdaHDL.Examples.AsyncFIFORefinement
 import LambdaHDL.Examples.ULX3STop
+import LambdaHDL.Examples.TinyTapeout
 
 /-!
 # LambdaHDL v0.2 Hardware Generator & Reference Oracle (`lambda-hdl-gen`)
@@ -1011,6 +1012,33 @@ def main : IO Unit := do
     (LambdaHDL.Backend.SMT2.emitCoverBMC asyncRefMod "cover_async_two_pops" 14)
   IO.FS.writeFile (outDir / "Mutant_AsyncFIFO_DupRead_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC (LambdaHDL.Examples.AsyncFIFORefinement.dupReadBugMutant 32) 10)
+
+  -- 11. Tiny Tapeout sky130 ASIC top (`tt_um_lambdahdl_uart_fifo`): SV + hierarchical BMC/k-ind
+  --     + Lean golden trace (cycle-exact reference for the cocotb test in `tt/test`)
+  let ttD := LambdaHDL.Examples.TinyTapeout.ttDesign
+  match LambdaHDL.Check.checkDesign ttD with
+  | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for {ttD.top}: {err}"
+  | .ok () => pure ()
+  IO.FS.writeFile (outDir / s!"{ttD.top}.sv") (LambdaHDL.Backend.Verilog.emitDesign ttD)
+  IO.FS.writeFile (outDir / s!"{ttD.top}_hier_bmc.smt2")
+    (LambdaHDL.Backend.SMT2.emitDesignBMC ttD 24)
+  IO.FS.writeFile (outDir / s!"{ttD.top}_hier_kind.smt2")
+    (LambdaHDL.Backend.SMT2.emitDesignKInductionStep ttD 2)
+  let ttTrace := LambdaHDL.Examples.TinyTapeout.ttGoldenTrace
+  let hex2 (n : Nat) : String :=
+    let s := String.ofList (Nat.toDigits 16 n)
+    if s.length < 2 then "0" ++ s else s
+  let ttLines := ttTrace.map fun (ui, uio, uo, uioOut, uioOe) =>
+    s!"{hex2 ui} {hex2 uio} {hex2 uo} {hex2 uioOut} {hex2 uioOe}"
+  IO.FS.writeFile (outDir / s!"{ttD.top}_golden.txt")
+    ("# ui_in uio_in uo_out uio_out uio_oe (hex), one line per clk cycle after rst_n release\n"
+      ++ String.intercalate "\n" ttLines ++ "\n")
+  let ttTx := ttTrace.map fun (_, _, uo, _, _) => uo % 2 == 1
+  let ttDecoded := LambdaHDL.Examples.TinyTapeout.decodeUart ttTx LambdaHDL.Examples.TinyTapeout.ttClksPerBit
+  let ttLastUo := (ttTrace.getLastD (0, 0, 0, 0, 0)).2.2.1
+  if ttDecoded != LambdaHDL.Examples.TinyTapeout.ttExpectedTx || ttLastUo != 0x89 then
+    throw <| IO.userError s!"[lambda-hdl-gen] {ttD.top} Lean golden self-check FAILED: decoded UART bytes {ttDecoded}, final uo_out={ttLastUo} (expected {LambdaHDL.Examples.TinyTapeout.ttExpectedTx}, 0x89 = overflow|empty|tx idle high)"
+  IO.println s!"[lambda-hdl-gen] [TT GOLDEN PASS] {ttD.top}: Lean UART decode {ttDecoded} over {ttTrace.length} cycles, overflow flagged"
 
   IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + gpu_soc_csr.h + full v0.17 fail-closed SMT2 suite!"
   IO.println (LambdaHDL.Estimate.reportPPA mux4Mod 4)
