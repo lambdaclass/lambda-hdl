@@ -65,6 +65,21 @@ Each fix has a regression in `Examples/Regressions.lean` (`make regress`) or a d
   Code that passes `(by decide)` explicitly should switch to `(by typed_submod_check)` or omit it.
 - CI is split into parallel jobs that share `gen/`, plus a separate ASIC workflow.
 
+### Added — pass theorems with wider scope (`make audit`: 97 theorems)
+- `stepModule_cseModule_eq`: the whole-module `cseModule` pass preserves `stepModule`, with
+  submodules and memories; hypotheses are `TopSorted m.wires` and no `_cse_`-prefixed wire names
+  or references (`cseModuleSafeB` checks both). The CSE table invariant is generalized so a hoisted
+  wire may be reused by later wires and outputs.
+- `stepModule_dce_eq` no longer assumes `m.submods = []`. `Check.checkModule` now runs the Boolean
+  `topSortedB` first; `topSortedB_iff` and `checkModule_topSorted` turn checker acceptance into the
+  `TopSorted` hypothesis.
+- `runDesign_opt_eq`, `traceDesign_opt_eq`, `stepModule_opt_hier_eq`: `HDesign.opt` preserves the
+  design semantics, children optimized too.
+- `autoSchedule_fires_iff` (exact firing condition of each scheduled rule) and `autoSchedule_oraat`
+  / `stepModule_autoSchedule_oraat` (one-rule-at-a-time reading of a cycle, given an order of the
+  fired rules with no register read-after-write).
+- `StepCongr.stepModule_congr`: a generic congruence lemma for passes that rewrite wires/outputs.
+
 ### Corrections to earlier release notes
 Earlier entries overstated some results. In particular:
 - "Exhaustive" LEC was an 8-cycle bounded check from an all-zero state (now unbounded, see above).

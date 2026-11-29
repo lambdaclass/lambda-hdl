@@ -44,15 +44,35 @@ that is *not* caught makes the target fail.
 `Quot.sound` (no `sorry`, no `native_decide`, no `bv_decide`). The main results and their scope:
 
 - `eval_opt`, `stepModule_opt_eq`, `runModule_opt_eq`: the expression optimizer preserves
-  semantics. Top module only; submodules are stepped unoptimized.
-- `stepModule_dce_eq`: dead-wire elimination preserves outputs and next state, including memories.
-  Assumes no submodules and a topologically sorted wire list.
-- `cseExpr_sound`, `cseWireDecl_sound`, `cseOutList_sound`, `stepModule_cseOutputs_eq`:
-  common-subexpression elimination is sound for expressions, single wires and output lists.
-  There is no theorem for the whole-module `cseModule` pass.
+  semantics of one module (its children are stepped unoptimized).
+- `stepModule_opt_hier_eq`, `runDesign_opt_eq`, `traceDesign_opt_eq`: `HDesign.opt` (optimize
+  every module) preserves `stepDesign`, `runDesign` and `traceDesign`. No hypotheses.
+- `stepModule_dce_eq`: dead-wire elimination preserves outputs and next state (registers,
+  memories and latches, child states), submodules included. Assumes `TopSorted m.wires`;
+  `checkModule_topSorted` derives that from `Check.checkModule m … = .ok ()` (the checker's first
+  step is the Boolean `topSortedB`, proved equivalent by `topSortedB_iff`).
+- `stepModule_cseModule_eq`: the whole-module `cseModule` pass (one hoisting table shared by all
+  wires and outputs) preserves outputs and next state, submodules and memories included. Assumes
+  `TopSorted m.wires` and that no wire name, and no signal read by a wire, output, memory port,
+  submodule input or rule, starts with the reserved `_cse_` prefix.
+  `stepModule_cseModule_eq_of_safeB` takes all of these as one Boolean check `cseModuleSafeB m`.
+  Also `cseExpr_sound`, `cseWireDecl_sound`, `cseOutList_sound`, `stepModule_cseOutputs_eq` for
+  expressions, single wires and output lists.
+- `stepModule_congr`: generic lemma used by the DCE and CSE proofs: a module whose wires and
+  outputs are rewritten steps identically if one wire sweep maps agreeing environments to
+  agreeing environments on the signals memories, submodule inputs and rules read.
 - `autoSchedule_conflict_mutex`, `stepModule_autoSchedule_perm_eq`: the scheduler never fires two
   rules that write the same register, and the order of the rules it keeps does not matter.
-  Nothing yet proves the schedule is maximal or relates it to one-rule-at-a-time execution.
+- `autoSchedule_fires_iff`: the `j`-th scheduled rule has `m`'s `j`-th rule's name and updates,
+  and fires iff that rule's guard holds and no earlier scheduled rule that `classifyPair` marks
+  `.C` with it fires (a rule is only suppressed by a firing higher-priority conflict).
+- `autoSchedule_oraat`, `stepModule_autoSchedule_oraat`: if the rules that fire in a cycle can
+  be listed in an order where no rule reads (by name) a register an earlier one writes, the
+  scheduled module's next registers equal executing exactly those rules one at a time in that
+  order, each reading registers from its predecessor's state and every other signal (wires
+  included) from the cycle's combinational environment, and each enabled at its turn. The module
+  version also assumes that environment agrees with the current registers on register names.
+  Not proved: that such an order exists (it need not), or any stronger maximality.
 - `autoPipe*_retiming_sound`: AutoPipeline delay chains (free-running and elastic) compute the
   right values, given hypotheses about how the stage registers shift; those hypotheses are not yet
   derived from the generated module.

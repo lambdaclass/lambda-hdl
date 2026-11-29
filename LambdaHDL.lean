@@ -30,6 +30,10 @@ import LambdaHDL.Protocols.Xilinx
 import LambdaHDL.Sim.VCD
 import LambdaHDL.Sim.SMTVCD
 import LambdaHDL.Proofs.Soundness
+import LambdaHDL.Proofs.StepCongr
+import LambdaHDL.Proofs.CSEModule
+import LambdaHDL.Proofs.DesignOpt
+import LambdaHDL.Proofs.ScheduleORAAT
 import LambdaHDL.Backend.FIRRTL
 import LambdaHDL.Backend.Verilog
 import LambdaHDL.Backend.CppSim
