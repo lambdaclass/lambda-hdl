@@ -79,6 +79,30 @@ def bvShlExact {w : Nat} (x : BitVec w) (n : Nat) : BitVec w := x <<< n
 @[csimp] theorem bvShlExact_eq_bvShlSat : @bvShlExact = @bvShlSat := by
   funext w x n; exact (bvShlSat_eq x n).symm
 
+/-- `BitVec.extractLsb'` without computing `2 ^ len` as a big number (`x % 2 ^ len` becomes
+    `x % (1 <<< len)`, which stays a machine word for small widths). Compiled in place of
+    `BitVec.extractLsb'` via `@[csimp]`; bit-exact by `extractLsb'_eq_fast`. -/
+def extractLsbFast' {n : Nat} (start len : Nat) (x : BitVec n) : BitVec len :=
+  if h : n ≤ start + len then
+    BitVec.ofFin ⟨x.toNat >>> start, extractLsb_lt x h⟩
+  else
+    BitVec.ofFin ⟨(x.toNat >>> start) % (1 <<< len), by
+      rw [Nat.one_shiftLeft]; exact Nat.mod_lt _ (Nat.two_pow_pos len)⟩
+where
+  extractLsb_lt {n start len : Nat} (x : BitVec n) (h : n ≤ start + len) :
+      x.toNat >>> start < 2 ^ len := by
+    rw [Nat.shiftRight_eq_div_pow, Nat.div_lt_iff_lt_mul (Nat.two_pow_pos start), ← Nat.pow_add]
+    exact Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right (by decide) (by omega))
+
+@[csimp] theorem extractLsb'_eq_fast : @BitVec.extractLsb' = @extractLsbFast' := by
+  funext n start len x
+  apply BitVec.eq_of_toNat_eq
+  unfold extractLsbFast'
+  split
+  · rename_i h
+    simp [BitVec.extractLsb', Nat.mod_eq_of_lt (extractLsbFast'.extractLsb_lt x h)]
+  · simp [BitVec.extractLsb', Nat.one_shiftLeft]
+
 /-- Strongly-typed combinational hardware expression GADT. -/
 inductive HExpr : HType → Type where
   | litBit  (b : Bool) : HExpr .bit
