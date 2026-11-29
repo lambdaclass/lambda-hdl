@@ -504,7 +504,9 @@ def emitModule (m : HModule) : String :=
     -- 9. Synchronous formal assertions (`HAssert`) & assumptions (`HAssume`)
     if !m.asserts.isEmpty then
       seqLines := seqLines.push "  `ifndef SYNTHESIS"
-      seqLines := seqLines.push s!"  always_ff @(posedge {m.domain.clkName}) begin"
+      -- Simulation-only checker: plain `always` (not `always_ff`), since `$fatal` is not a
+      -- synthesizable statement and some simulators warn about it inside `always_ff`.
+      seqLines := seqLines.push s!"  always @(posedge {m.domain.clkName}) begin"
       seqLines := seqLines.push s!"    if ({notResetCond m.domain}) begin"
       for a in m.asserts do
         let condStr ← emitExpr a.cond.opt

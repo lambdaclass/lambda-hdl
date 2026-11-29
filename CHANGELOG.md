@@ -2,6 +2,83 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.18.0] — 2026-11-29
+
+A correctness and honesty release: backend bugs found by a review and by a new differential-testing
+harness are fixed, weak checks are replaced by stronger ones, and the documentation now states the
+scope of each result.
+
+### Fixed — backends disagreed with the Lean semantics
+Each fix has a regression in `Examples/Regressions.lean` (`make regress`) or a directed difftest case.
+- Verilog: a dynamic index into a non-power-of-two vector was reduced modulo `n` at 32 bits, so a
+  carry in the index was not truncated.
+- `stepModule`: a combLUT address (or submodule input) that depended on another combLUT's output or
+  a submodule output read a stale value. Lean, CppSim, SMT2 and both Verilog flows now agree, and
+  combinational submodule-to-submodule chains work without register boundaries; the checker
+  rejects only true combinational cycles.
+- FIRRTL: assertions were enabled only *during* reset when reset is active-low.
+- Verilog and FIRRTL: the registered read output of writable block RAMs was not cleared on reset.
+- Verilog: 1-bit slice/sign-extend temporaries and the 8-bit byte-strobe temporary were declared as
+  scalars and then indexed (Verilator rejected them).
+- FIRRTL: narrow non-power-of-two indices and right shifts by constants of 2^31 or more did not
+  compile. Lean eval now saturates huge left shifts (`bvShlSat`, proved bit-exact).
+- FIRRTL: two blackbox instances of the same primitive with different parameters shared one
+  `extmodule`, losing the second one's parameters.
+- XDC/SDC: the false path was placed on the second synchronizer stage instead of only into the
+  first; the first stage is now found from the design structure.
+- CppSim: unused locals and a parentheses warning; generated C++ now builds with
+  `-Wall -Wextra -Werror`. Each module struct gets its own include guard, so a testbench can
+  include parent and child headers in one translation unit.
+- Simulation-only assertion blocks are emitted as `always`, not `always_ff`.
+
+### Changed — checks that now fail closed
+- The checker rejects zero-width types, writable memories with `initData` (FIRRTL cannot express
+  them portably), and submodules or blackboxes whose clock/reset names, reset polarity or extra
+  clock domains do not match the parent.
+- The flat SMT2 BMC and k-induction emitters refuse modules with submodules, blackboxes or extra
+  clock domains instead of silently dropping them, and every `.smt2` file is checked for undefined
+  symbols before it is written.
+- `make lec`, `make pnr`, `make bitstream`: the 8-cycle, all-zero-start SAT miters are replaced by
+  an unbounded sequential equivalence check (`scripts/lec.py`: Yosys miter → AIGER → ABC
+  `dprove`/`pdr`). The reference's X values are fixed to 0 and the candidate's are free, so a
+  candidate cannot pass by driving X. Reset is forced in cycle 0 and all inputs are free after
+  that. 29 single-clock designs, the dual-clock FIFO (clocks as free inputs) and 7 ECP5 gate
+  netlists are proved. New mutants that must be rejected: X-driven output, missing reset, a UART
+  frame one bit short (caught at cycle 38; the old 8-cycle check missed it), a register moved to
+  the wrong clock, corrupted LUT INITs.
+- AI loop (`eval_design.py`, `ppa_search.py`): the Lean-emitted SV is always the reference and the
+  candidate is always the checked side, for both RTL and gate-level equivalence. Previously a
+  candidate driving X on its outputs passed. Three mutants must be rejected by name.
+- `CEC_RRArb4_opt` compared an expression with itself; it now uses an input that `opt` must
+  rewrite (generation fails otherwise). Both the opt and DCE CECs have a mutant that must be `sat`.
+
+### Added
+- `make difftest`: every backend (direct SV, firtool SV, CppSim, SMT2) is simulated cycle by cycle
+  against `stepModule` on the shipped designs, directed cases and seeded random designs, with
+  strict Verilator and C++ lint. An expected-failure list exists but is empty.
+- `make tt` / `make asic`: a Tiny Tapeout project (`tt_um_lambdahdl_uart_fifo`, FIFO + UART TX) and
+  a sky130 flow with LibreLane: GDS, DRC, LVS, STA, and gate-level equivalence and simulation.
+- `make xilinx`: UltraScale+ wrappers for URAM288, RAMB36E2, DSP48E2 and an HBM AXI port, and an
+  XDC timing emitter (per-domain clocks, CDC constraints, I/O delays). Not yet run through Vivado.
+- `typed_submod_check`: typed submodule port checks are Boolean functions proved by
+  `decide +kernel`, so wide children (a 2143-wire multiplier) no longer hit `maxRecDepth`.
+  Code that passes `(by decide)` explicitly should switch to `(by typed_submod_check)` or omit it.
+- CI is split into parallel jobs that share `gen/`, plus a separate ASIC workflow.
+
+### Corrections to earlier release notes
+Earlier entries overstated some results. In particular:
+- "Exhaustive" LEC was an 8-cycle bounded check from an all-zero state (now unbounded, see above).
+- `DirectMappedCache16` is verified by SMT k-induction and a regression trace, not by a Lean
+  refinement proof; `Refinement.run_refines` is not applied to it.
+- The scheduler proofs show conflict exclusion and order independence, not maximality or
+  one-rule-at-a-time equivalence.
+- `stepModule_dce_eq` assumes no submodules; `stepModule_opt_eq` covers the top module only;
+  there is no theorem for the whole-module `cseModule` pass; the AutoPipeline proofs assume the
+  register-shift behaviour.
+- Several AXI k-induction results are one-step facts about handshake monitors.
+
+See `README.md` for the current trust model and `docs/ROADMAP.md` for the remaining gaps.
+
 ## [0.17.0] — 2026-11-29 (Unbounded Dual-Clock `AsyncFIFO4DualClk` Queue-Refinement Proof, Whole-Module `stepModule_cseOutputs_eq`, Parameterized Multi-Seed AI PPA Sweep, & Flashable ULX3S Lattice ECP5-85F FPGA Bitstream)
 
 ### Added

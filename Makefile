@@ -77,13 +77,13 @@ bmc: gen
 	  echo "  [IC3-NEG] z3 Spacer gen/Mutant_Spacer_SkidBuffer32_bug_chc.smt2 -> $$out (rc=$$rc, bug caught!)"; \
 	  if [ $$rc -ne 0 ] || [ "$$out" != "unsat" ]; then echo "[FAIL] Spacer mutant returned rc=$$rc out='$$out' (expected exact unsat)!"; exit 1; fi
 	@echo "=== Non-Vacuity & Adversarial Soundness Mutant Audit (ALL MUST BE SAT, rc=0!) ==="
-	@set -e; for f in Mutant_SkidBuffer32_bug_bmc Mutant_DualSkidTop_hier_bmc Mutant_ContractGate_noassume_bmc Mutant_ContractBreakNext_comp_kind Mutant_ContractBreakAtReset_comp_base Mutant_AXI4Bridge_bug_bmc Mutant_AXI4BurstDMA_bug_bmc Mutant_UARTTx_bug_bmc Mutant_CacheStoreWithoutWrite Mutant_AsyncFIFO_DupRead_bmc Mutant_CEC_bug Mutant_WritableInitRAM_kind Mutant_BMCPrefixErase_bmc Mutant_HierChildAssume_bmc; do \
+	@set -e; for f in Mutant_SkidBuffer32_bug_bmc Mutant_DualSkidTop_hier_bmc Mutant_ContractGate_noassume_bmc Mutant_ContractBreakNext_comp_kind Mutant_ContractBreakAtReset_comp_base Mutant_AXI4Bridge_bug_bmc Mutant_AXI4BurstDMA_bug_bmc Mutant_UARTTx_bug_bmc Mutant_CacheStoreWithoutWrite Mutant_AsyncFIFO_DupRead_bmc Mutant_CEC_bug Mutant_CEC_DeadWire_dce Mutant_CEC_RRArb4_opt Mutant_WritableInitRAM_kind Mutant_BMCPrefixErase_bmc Mutant_HierChildAssume_bmc; do \
 	  out=$$(z3 gen/$$f.smt2 2>&1); rc=$$?; \
 	  first=$$(printf '%s\n' "$$out" | head -n 1); \
 	  echo "  [NEG] z3 gen/$$f.smt2 -> $$first (rc=$$rc, bug caught!)"; \
 	  if [ $$rc -ne 0 ] || [ "$$first" != "sat" ]; then echo "[FAIL] Mutant $$f returned rc=$$rc out='$$out' (expected sat — soundness/vacuity risk!)"; exit 1; fi; \
 	done
-	@echo "=== ALL 47 UNSAT + 3 HCOVER + 4 SPACER IC3 + 15 MUTANTS/ADVERSARIAL PROBES PASSED (FAIL-CLOSED)! ==="
+	@echo "=== ALL 47 UNSAT + 3 HCOVER + 4 SPACER IC3 + 17 MUTANTS/ADVERSARIAL PROBES PASSED (FAIL-CLOSED)! ==="
 
 # Single-clock designs: unbounded Direct SV == CIRCT firtool SV equivalence (scripts/lec.py, ABC PDR).
 LEC_DESIGNS := PipelinedMAC4 GuardedFIFO4 GuardedFIFO8 GuardedFIFO16 SkidBuffer32 SkidBuffer64 RRArbiter4 \

@@ -172,7 +172,7 @@ def decodeUart (tx : List Bool) (cpb : Nat) : List Nat := Id.run do
   let mut out : Array Nat := #[]
   let mut i := 1
   while i < arr.size do
-    if arr[i - 1]! && !arr[i]! then
+    if arr.getD (i - 1) false && !arr.getD i false then
       -- falling edge = start bit; sample data bits at their centres
       let mut b := 0
       for k in [0:8] do

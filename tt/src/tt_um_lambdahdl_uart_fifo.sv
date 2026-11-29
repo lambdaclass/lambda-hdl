@@ -68,7 +68,7 @@ module tt_um_lambdahdl_uart_fifo_uart_tx (
     end
   end
   `ifndef SYNTHESIS
-  always_ff @(posedge clk) begin
+  always @(posedge clk) begin
     if (rst_n) begin
       if (!(((busy_r) | (tx_out_w)))) begin
         $fatal(1, "[LambdaHDL ASSERT FAIL] tt_um_lambdahdl_uart_fifo_uart_tx.uart_idle_line_high: UARTTx violation: TX line must idle HIGH (mark) when !busy");
@@ -103,13 +103,19 @@ module tt_um_lambdahdl_uart_fifo_fifo4 (
   logic not_empty;
   logic do_enq;
   logic do_deq;
+  logic [1:0] _mi_0;
+  logic [1:0] _mi_1;
+  logic [1:0] _mi_2;
   assign not_full = ((count) < (3'd4));
   assign not_empty = (!(((count) == (3'd0))));
   assign do_enq = ((enq_valid) & (not_full));
   assign do_deq = ((deq_ready) & (not_empty));
+  assign _mi_0 = wptr;
+  assign _mi_1 = wptr;
   assign enq_ready = not_full;
   assign deq_valid = not_empty;
-  assign deq_data = storage[rptr];
+  assign _mi_2 = rptr;
+  assign deq_data = storage[_mi_2];
   assign occ = count;
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -123,7 +129,7 @@ module tt_um_lambdahdl_uart_fifo_fifo4 (
     end else begin
       // rule: rule_enq_only
       if (((do_enq) & ((!(do_deq))))) begin
-        storage[wptr] <= enq_data;
+        storage[_mi_0] <= enq_data;
         wptr <= ((wptr) + (2'd1));
         count <= ((count) + (3'd1));
       end
@@ -134,14 +140,14 @@ module tt_um_lambdahdl_uart_fifo_fifo4 (
       end
       // rule: rule_enq_and_deq
       if (((do_enq) & (do_deq))) begin
-        storage[wptr] <= enq_data;
+        storage[_mi_1] <= enq_data;
         wptr <= ((wptr) + (2'd1));
         rptr <= ((rptr) + (2'd1));
       end
     end
   end
   `ifndef SYNTHESIS
-  always_ff @(posedge clk) begin
+  always @(posedge clk) begin
     if (rst_n) begin
       if (!((!(((3'd4) < (count)))))) begin
         $fatal(1, "[LambdaHDL ASSERT FAIL] tt_um_lambdahdl_uart_fifo_fifo4.count_bounded: FIFO occupancy exceeded capacity");
@@ -238,7 +244,7 @@ module tt_um_lambdahdl_uart_fifo (
     end
   end
   `ifndef SYNTHESIS
-  always_ff @(posedge clk) begin
+  always @(posedge clk) begin
     if (rst_n) begin
       if (!(((u_uart_tx_busy) | (u_uart_tx_out)))) begin
         $fatal(1, "[LambdaHDL ASSERT FAIL] tt_um_lambdahdl_uart_fifo.tt_tx_idle_high: tt_um_lambdahdl_uart_fifo: UART TX pin must idle high while not busy");

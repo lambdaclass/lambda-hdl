@@ -823,8 +823,15 @@ def main (args : List String) : IO Unit := do
     (LambdaHDL.Backend.SMT2.emitModuleEquivCEC "VecMACCore_vs_DAG_CSE" (vecMACCore 4) cseMod "dot_out")
   let arbIn : List PortDecl := [{ name := "req", ty := .bv 4 }, { name := "rr", ty := .bv 2 }]
   let arbE := rrArb4Expr (.ref (.bv 4) "req") (.ref (.bv 2) "rr")
+  -- `opt` leaves `rrArb4Expr` itself unchanged, so CEC-ing it against `arbE.opt` would compare an
+  -- expression with itself. Wrap it in identities and a constant-condition mux that `opt` must
+  -- rewrite, and fail generation if it does not (otherwise the CEC below would be vacuous).
+  let arbFodder : HExpr (.bv 2) :=
+    .mux (.litBit true) (((arbE + .litBV 0#2) ^^^ .litBV 0#2) * .litBV 1#2) (arbE + .litBV 1#2)
+  if LambdaHDL.DAG.structEq arbFodder arbFodder.opt then
+    throw <| IO.userError "[lambda-hdl-gen] CEC_RRArb4_opt would be vacuous: opt did not rewrite the input"
   writeSMT2 (outDir / "CEC_RRArb4_opt.smt2")
-    (LambdaHDL.Backend.SMT2.emitExprEquivCEC "RRArb4_vs_opt" arbIn arbE arbE.opt)
+    (LambdaHDL.Backend.SMT2.emitExprEquivCEC "RRArb4_vs_opt" arbIn arbFodder arbFodder.opt)
   -- Verified DCE pass test: add dead wires and confirm `dceModule` eliminates them + Z3 CEC proves equivalence!
   let deadWireMod : HModule :=
     LambdaHDL.Builder.buildModule "DeadWireDemo" do
@@ -839,6 +846,19 @@ def main (args : List String) : IO Unit := do
     throw <| IO.userError s!"[lambda-hdl-gen] DCE expected 1 live wire, got {dceCleaned.wires.length}"
   writeSMT2 (outDir / "CEC_DeadWire_dce.smt2")
     (LambdaHDL.Backend.SMT2.emitModuleEquivCEC "DeadWireDemo_vs_DCE" deadWireMod dceCleaned "out")
+  -- Non-vacuity for the DCE CEC: corrupting the one live wire MUST make it `sat`.
+  let dceBroken : HModule :=
+    { dceCleaned with
+      wires := dceCleaned.wires.map fun w =>
+        if w.name == "live_xor" then
+          { name := w.name, ty := .bv 32, domain := w.domain,
+            expr := (.ref (.bv 32) "x" &&& .ref (.bv 32) "y") }
+        else w }
+  writeSMT2 (outDir / "Mutant_CEC_DeadWire_dce.smt2")
+    (LambdaHDL.Backend.SMT2.emitModuleEquivCEC "DeadWireDemo_vs_brokenDCE" deadWireMod dceBroken "out")
+  -- Non-vacuity for the opt CEC: a wrong "optimized" expression MUST make it `sat`.
+  writeSMT2 (outDir / "Mutant_CEC_RRArb4_opt.smt2")
+    (LambdaHDL.Backend.SMT2.emitExprEquivCEC "RRArb4_vs_wrong_opt" arbIn arbFodder (arbE + .litBV 1#2))
 
   -- Emit 6 Non-Vacuity Mutant Bug-Rejection Checks (Z3 MUST return `sat`!) + Live CEX->VCD!
   let buggySkid : HModule :=
@@ -1087,7 +1107,7 @@ def main (args : List String) : IO Unit := do
     throw <| IO.userError s!"[lambda-hdl-gen] {ttD.top} Lean golden self-check FAILED: decoded UART bytes {ttDecoded}, final uo_out={ttLastUo} (expected {LambdaHDL.Examples.TinyTapeout.ttExpectedTx}, 0x89 = overflow|empty|tx idle high)"
   IO.println s!"[lambda-hdl-gen] [TT GOLDEN PASS] {ttD.top}: Lean UART decode {ttDecoded} over {ttTrace.length} cycles, overflow flagged"
 
-  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + gpu_soc_csr.h + full v0.17 fail-closed SMT2 suite!"
+  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + gpu_soc_csr.h + fail-closed SMT2 suite."
   IO.println (LambdaHDL.Estimate.reportPPA mux4Mod 4)
   IO.println (LambdaHDL.Schedule.reportSchedule mux4Mod)
 
