@@ -9,6 +9,7 @@ import LambdaHDL.Examples.Showcase
 import LambdaHDL.Examples.CacheRefinement
 import LambdaHDL.Examples.AsyncFIFORefinement
 import LambdaHDL.Examples.ULX3STop
+import LambdaHDL.Examples.WideMulPipe
 
 /-!
 # LambdaHDL v0.2 Hardware Generator & Reference Oracle (`lambda-hdl-gen`)
@@ -702,19 +703,19 @@ def main : IO Unit := do
       let r1 ← LambdaHDL.Builder.inputBit "out1_ready"
       -- Compile-time checked port bindings & output lookups via TypedSubMod!
       let u0 ← LambdaHDL.Builder.submodTyped "u_s0" skidMod [
-        LambdaHDL.Builder.SubInputWire.bind skidMod "in_valid" v0 (by decide),
-        LambdaHDL.Builder.SubInputWire.bind skidMod "in_data" d0 (by decide),
-        LambdaHDL.Builder.SubInputWire.bind skidMod "out_ready" r0 (by decide)
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_valid" v0 (by typed_submod_check),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_data" d0 (by typed_submod_check),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "out_ready" r0 (by typed_submod_check)
       ]
       let u1 ← LambdaHDL.Builder.submodTyped "u_s1" skidMod [
-        LambdaHDL.Builder.SubInputWire.bind skidMod "in_valid" v1 (by decide),
-        LambdaHDL.Builder.SubInputWire.bind skidMod "in_data" d1 (by decide),
-        LambdaHDL.Builder.SubInputWire.bind skidMod "out_ready" r1 (by decide)
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_valid" v1 (by typed_submod_check),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "in_data" d1 (by typed_submod_check),
+        LambdaHDL.Builder.SubInputWire.bind skidMod "out_ready" r1 (by typed_submod_check)
       ]
-      let ov0 := u0.out "out_valid" .bit (by decide)
-      let ov1 := u1.out "out_valid" .bit (by decide)
-      let ir0 := u0.out "in_ready" .bit (by decide)
-      let ir1 := u1.out "in_ready" .bit (by decide)
+      let ov0 := u0.out "out_valid" .bit (by typed_submod_check)
+      let ov1 := u1.out "out_valid" .bit (by typed_submod_check)
+      let ir0 := u0.out "in_ready" .bit (by typed_submod_check)
+      let ir1 := u1.out "in_ready" .bit (by typed_submod_check)
       let anyV ← LambdaHDL.Builder.wire "any_valid" (ov0 ||| ov1)
       -- Joint hierarchical property: whenever either channel is backpressured (`!in_ready`), it MUST have valid data!
       LambdaHDL.Builder.assertProp "dual_skid_liveness"
@@ -761,11 +762,11 @@ def main : IO Unit := do
       -- Mask input to [0..15] to discharge child `ContractGate`'s `HAssume`!
       let safeIdx ← LambdaHDL.Builder.wire "safe_idx" (rawIdx &&& .litBV 15#8)
       let uG ← LambdaHDL.Builder.submodTyped "u_gate" contractGate [
-        LambdaHDL.Builder.SubInputWire.bind contractGate "req_valid" en (by decide),
-        LambdaHDL.Builder.SubInputWire.bind contractGate "req_addr" safeIdx (by decide)
+        LambdaHDL.Builder.SubInputWire.bind contractGate "req_valid" en (by typed_submod_check),
+        LambdaHDL.Builder.SubInputWire.bind contractGate "req_addr" safeIdx (by typed_submod_check)
       ]
-      LambdaHDL.Builder.output "out_valid" (uG.out "out_valid" .bit (by decide))
-      LambdaHDL.Builder.output "out_addr"  (uG.out "out_addr" (.bv 8) (by decide))
+      LambdaHDL.Builder.output "out_valid" (uG.out "out_valid" .bit (by typed_submod_check))
+      LambdaHDL.Builder.output "out_addr"  (uG.out "out_addr" (.bv 8) (by typed_submod_check))
   let contractDesign : HDesign := { top := "ContractWrap", modules := [contractGate, contractWrap] }
   match LambdaHDL.Check.checkDesign contractDesign with
   | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for ContractWrap: {err}"
@@ -788,7 +789,7 @@ def main : IO Unit := do
     LambdaHDL.Builder.whenRule "advance" (.litBit true) do
       LambdaHDL.Builder.assign valid (.litBit next)
     let _ ← LambdaHDL.Builder.submodTyped "u_required" requiresValid [
-      LambdaHDL.Builder.SubInputWire.bind requiresValid "valid" valid.val (by decide)]
+      LambdaHDL.Builder.SubInputWire.bind requiresValid "valid" valid.val (by typed_submod_check)]
     pure ()
   let wrapperDesign (initial next : Bool) : HDesign :=
     { top := "ValidWrapper", modules := [requiresValid, validWrapper initial next] }
@@ -941,10 +942,10 @@ def main : IO Unit := do
   let hierParentBad : HModule :=
     LambdaHDL.Builder.buildModule "HierParentBad" do
       let u ← LambdaHDL.Builder.submodTyped "u_c" hierChildMod [
-        LambdaHDL.Builder.SubInputWire.bind hierChildMod "p" (.litBit false) (by decide)
+        LambdaHDL.Builder.SubInputWire.bind hierChildMod "p" (.litBit false) (by typed_submod_check)
       ]
       LambdaHDL.Builder.assertProp "always_bad" (.litBit false) "Must fail!"
-      LambdaHDL.Builder.output "y" (u.out "q" .bit (by decide))
+      LambdaHDL.Builder.output "y" (u.out "q" .bit (by typed_submod_check))
   IO.FS.writeFile (outDir / "Mutant_HierChildAssume_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitDesignBMC { top := "HierParentBad", modules := [hierChildMod, hierParentBad] } 2)
 
@@ -998,6 +999,18 @@ def main : IO Unit := do
   if (ulxLastLed &&& 0xF6) != 0xA6 then
     throw <| IO.userError s!"[lambda-hdl-gen] ULX3SDemoSoC on-board BIST FAILED: led=0x{Nat.toDigits 16 ulxLastLed |> String.ofList}, expected (led & 0xF6) == 0xA6!"
   IO.println s!"[lambda-hdl-gen] [ULX3S BIST PASS] ULX3SDemoSoC verified DirectMappedCache16 write->hit readback 0xCAFE005A (led=0x{Nat.toDigits 16 ulxLastLed |> String.ofList})"
+  -- Wide wire-DAG typed-submodule stress regression (kernel-checked `submodTyped` on a 2143-wire child)
+  let mulD := LambdaHDL.Examples.WideMulPipe.mulPipeTop32Design
+  match LambdaHDL.Check.checkDesign mulD with
+  | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for MulPipeTop32: {err}"
+  | .ok () => pure ()
+  if LambdaHDL.Examples.WideMulPipe.mulPipe32.wires.length < 2000 then
+    throw <| IO.userError "[lambda-hdl-gen] MulPipe32 stress child unexpectedly small (< 2000 wires)!"
+  match LambdaHDL.Examples.WideMulPipe.selfTest with
+  | .error err => throw <| IO.userError s!"[lambda-hdl-gen] {err}"
+  | .ok () => IO.println s!"[lambda-hdl-gen] [WIDE TYPED SUBMOD PASS] MulPipeTop32 ({LambdaHDL.Examples.WideMulPipe.mulPipe32.wires.length}-wire child, kernel-checked ports) computes x*y after {LambdaHDL.Examples.WideMulPipe.mulPipeLatency 32} cycles"
+  IO.FS.writeFile (outDir / "MulPipeTop32.fir") (LambdaHDL.Backend.FIRRTL.emitDesign mulD)
+  IO.FS.writeFile (outDir / "MulPipeTop32.sv")  (LambdaHDL.Backend.Verilog.emitDesign mulD)
   let asyncRefMod := LambdaHDL.Examples.AsyncFIFORefinement.proofHarness
     (LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4DualClk "AsyncFIFO4DualClk" 32) 32
   match LambdaHDL.Check.checkModule asyncRefMod with

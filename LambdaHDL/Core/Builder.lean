@@ -81,27 +81,105 @@ structure SubModHandle where
 def SubModHandle.out (h : SubModHandle) (portName : String) (ty : HType) : HExpr ty :=
   .ref ty s!"{h.instName}_{portName}"
 
-/-- Compile-time-verified submodule output lookup: Lean statically proves at compile time via
-    `decide` that `portName` exists on `child` with exact `HType` `ty`! -/
+/-! ### Kernel-cheap typed port membership checks
+
+The typed-submodule obligations are stated as *Bool-valued* equations
+`portListHas ports name ty = true`, where `portListHas` / `HType.eqb` are plain structural
+recursions (no `List.any` closures, no `DecidableEq`-instance search, `Nat.beq` for widths).
+They are discharged by `typed_submod_check` (= `decide +kernel`), which skips the elaborator's
+`Meta.whnf` entirely and lets the Lean *kernel* evaluate `child` (including its whole
+`ModuleM` builder program) once. This scales to wide wire-DAG children (thousands of wires,
+e.g. `Examples.WideMulPipe.mulPipeMod 32`) within default `maxRecDepth`/`maxHeartbeats`,
+whereas plain `by decide` times out. No axioms are introduced (`decide +kernel` produces an
+ordinary `Eq.refl`-checked proof; unlike `native_decide` it does not use `Lean.ofReduceBool`). -/
+
+/-- Structural, kernel-friendly `HType` equality (`Nat.beq` on widths/lengths). -/
+def _root_.LambdaHDL.HType.eqb : HType → HType → Bool
+  | .bit,       .bit       => true
+  | .bv w1,     .bv w2     => Nat.beq w1 w2
+  | .vec n1 e1, .vec n2 e2 => Nat.beq n1 n2 && HType.eqb e1 e2
+  | _,          _          => false
+
+/-- Structural port-list membership test on `(name, ty)` pairs. -/
+def portListHas : List PortDecl → String → HType → Bool
+  | [],      _,    _  => false
+  | p :: ps, name, ty => (p.name == name && HType.eqb p.ty ty) || portListHas ps name ty
+
+/-- Structural output-list membership test on `(name, ty)` pairs. -/
+def outListHas : List OutAssign → String → HType → Bool
+  | [],      _,    _  => false
+  | o :: os, name, ty => (o.name == name && HType.eqb o.ty ty) || outListHas os name ty
+
+/-- `true` iff `m` declares an input port `name : ty`. -/
+def _root_.LambdaHDL.HModule.hasInputB (m : HModule) (name : String) (ty : HType) : Bool :=
+  portListHas m.inputs name ty
+
+/-- `true` iff `m` declares an output port `name : ty`. -/
+def _root_.LambdaHDL.HModule.hasOutputB (m : HModule) (name : String) (ty : HType) : Bool :=
+  outListHas m.outputs name ty
+
+theorem _root_.LambdaHDL.HType.eqb_iff (a b : HType) : HType.eqb a b = true ↔ a = b := by
+  induction a generalizing b with
+  | bit => cases b <;> simp [HType.eqb]
+  | bv w => cases b <;> simp [HType.eqb]
+  | vec n e ih => cases b <;> simp [HType.eqb, ih]
+
+theorem portListHas_sound : ∀ (ps : List PortDecl) (name : String) (ty : HType),
+    portListHas ps name ty = true → ∃ p ∈ ps, p.name = name ∧ p.ty = ty
+  | [], _, _, h => by simp [portListHas] at h
+  | p :: ps, name, ty, h => by
+    simp only [portListHas, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, HType.eqb_iff] at h
+    rcases h with ⟨h1, h2⟩ | h
+    · exact ⟨p, by simp, h1, h2⟩
+    · obtain ⟨q, hq, hq'⟩ := portListHas_sound ps name ty h
+      exact ⟨q, by simp [hq], hq'⟩
+
+theorem outListHas_sound : ∀ (os : List OutAssign) (name : String) (ty : HType),
+    outListHas os name ty = true → ∃ o ∈ os, o.name = name ∧ o.ty = ty
+  | [], _, _, h => by simp [outListHas] at h
+  | o :: os, name, ty, h => by
+    simp only [outListHas, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, HType.eqb_iff] at h
+    rcases h with ⟨h1, h2⟩ | h
+    · exact ⟨o, by simp, h1, h2⟩
+    · obtain ⟨q, hq, hq'⟩ := outListHas_sound os name ty h
+      exact ⟨q, by simp [hq], hq'⟩
+
+/-- Soundness of the cheap check: it agrees with the obvious membership specification. -/
+theorem _root_.LambdaHDL.HModule.hasInputB_sound (m : HModule) (name : String) (ty : HType)
+    (h : m.hasInputB name ty = true) : ∃ p ∈ m.inputs, p.name = name ∧ p.ty = ty :=
+  portListHas_sound _ _ _ h
+
+/-- Soundness of the cheap check: it agrees with the obvious membership specification. -/
+theorem _root_.LambdaHDL.HModule.hasOutputB_sound (m : HModule) (name : String) (ty : HType)
+    (h : m.hasOutputB name ty = true) : ∃ o ∈ m.outputs, o.name = name ∧ o.ty = ty :=
+  outListHas_sound _ _ _ h
+
+/-- Discharge a typed-submodule port obligation (`child.hasInputB .. = true` /
+    `child.hasOutputB .. = true`) by **kernel** reduction (`decide +kernel`). Scales to wide
+    wire-DAG children where `by decide` hits `maxRecDepth`/`maxHeartbeats`. -/
+macro "typed_submod_check" : tactic => `(tactic| decide +kernel)
+
+/-- Compile-time-verified submodule output lookup: Lean's kernel statically proves
+    (`typed_submod_check`) that `portName` exists on `child` with exact `HType` `ty`! -/
 def SubModHandle.outChecked (h : SubModHandle) (child : HModule) (portName : String) (ty : HType)
-    (_hMem : (child.outputs.any fun o => o.name == portName && o.ty == ty) = true := by decide) :
+    (_hMem : child.hasOutputB portName ty = true := by typed_submod_check) :
     HExpr ty :=
   .ref ty s!"{h.instName}_{portName}"
 
-/-- Compile-time-verified submodule input binding: Lean statically proves at compile time via
-    `decide` that `portName` is a declared input port on `child` with exact `HType` `ty`! -/
+/-- Compile-time-verified submodule input binding: Lean's kernel statically proves
+    (`typed_submod_check`) that `portName` is a declared input port on `child` with exact `HType` `ty`! -/
 def SubInputWire.bind (child : HModule) (portName : String) {ty : HType} (expr : HExpr ty)
-    (_hMem : (child.inputs.any fun p => p.name == portName && p.ty == ty) = true := by decide) :
+    (_hMem : child.hasInputB portName ty = true := by typed_submod_check) :
     SubInputWire :=
   { portName, ty, expr }
 
 /-- Compile-time-indexed handle to an instantiated child `HModule`, allowing zero-string-typo
-    `.out` lookups checked directly against `child.outputs` by Lean's kernel (`decide`)! -/
+    `.out` lookups checked directly against `child.outputs` by Lean's kernel! -/
 structure TypedSubMod (child : HModule) where
   instName : String
 
 def TypedSubMod.out {child : HModule} (h : TypedSubMod child) (portName : String) (ty : HType)
-    (_hMem : (child.outputs.any fun o => o.name == portName && o.ty == ty) = true := by decide) :
+    (_hMem : child.hasOutputB portName ty = true := by typed_submod_check) :
     HExpr ty :=
   .ref ty s!"{h.instName}_{portName}"
 

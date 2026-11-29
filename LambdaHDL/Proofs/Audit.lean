@@ -71,3 +71,7 @@ import LambdaHDL
 #print axioms LambdaHDL.DAG.cseOutList_sound
 #print axioms LambdaHDL.DCE.stepModule_cseOutputs_eq
 #print axioms LambdaHDL.Examples.pipelinedMAC4_refines_spec
+#print axioms LambdaHDL.HType.eqb_iff
+#print axioms LambdaHDL.HModule.hasInputB_sound
+#print axioms LambdaHDL.HModule.hasOutputB_sound
+#print axioms LambdaHDL.Examples.WideMulPipe.mulPipeTop32

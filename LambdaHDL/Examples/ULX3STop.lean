@@ -53,33 +53,33 @@ def ulx3sDemoSoC : HModule :=
     let reqWdataW ← wire "bist_req_wd" (.litBV 0xCAFE005A#32)
 
     let uCache ← submodTyped "u_cache" cacheMod [
-      SubInputWire.bind cacheMod "cpu_req_valid"  reqValidW    (by decide),
-      SubInputWire.bind cacheMod "cpu_req_we"     reqWeW       (by decide),
-      SubInputWire.bind cacheMod "cpu_req_addr"   reqAddrW     (by decide),
-      SubInputWire.bind cacheMod "cpu_req_wdata"  reqWdataW    (by decide),
-      SubInputWire.bind cacheMod "mem_resp_valid" memAckR.val  (by decide),
-      SubInputWire.bind cacheMod "mem_resp_data"  memWordR.val (by decide)
+      SubInputWire.bind cacheMod "cpu_req_valid"  reqValidW    (by typed_submod_check),
+      SubInputWire.bind cacheMod "cpu_req_we"     reqWeW       (by typed_submod_check),
+      SubInputWire.bind cacheMod "cpu_req_addr"   reqAddrW     (by typed_submod_check),
+      SubInputWire.bind cacheMod "cpu_req_wdata"  reqWdataW    (by typed_submod_check),
+      SubInputWire.bind cacheMod "mem_resp_valid" memAckR.val  (by typed_submod_check),
+      SubInputWire.bind cacheMod "mem_resp_data"  memWordR.val (by typed_submod_check)
     ]
 
-    let cacheReady  := uCache.out "cpu_req_ready"  .bit    (by decide)
-    let cacheRespV  := uCache.out "cpu_resp_valid" .bit    (by decide)
-    let cacheRespD  := uCache.out "cpu_resp_data"  (.bv 32) (by decide)
-    let cacheHit    := uCache.out "cpu_resp_hit"   .bit    (by decide)
-    let memReqV     := uCache.out "mem_req_valid"  .bit    (by decide)
-    let memReqWe    := uCache.out "mem_req_we"     .bit    (by decide)
-    let memReqWdata := uCache.out "mem_req_wdata"  (.bv 32) (by decide)
+    let cacheReady  := uCache.out "cpu_req_ready"  .bit    (by typed_submod_check)
+    let cacheRespV  := uCache.out "cpu_resp_valid" .bit    (by typed_submod_check)
+    let cacheRespD  := uCache.out "cpu_resp_data"  (.bv 32) (by typed_submod_check)
+    let cacheHit    := uCache.out "cpu_resp_hit"   .bit    (by typed_submod_check)
+    let memReqV     := uCache.out "mem_req_valid"  .bit    (by typed_submod_check)
+    let memReqWe    := uCache.out "mem_req_we"     .bit    (by typed_submod_check)
+    let memReqWdata := uCache.out "mem_req_wdata"  (.bv 32) (by typed_submod_check)
 
     -- Trigger UART status byte every 2^24 cycles (~0.67s @ 25 MHz)
     let uartTrigW ← wire "uart_trig_w" (hbCnt.val === .litBV 0xFFFFFF#24)
     let uartByteW ← wire "uart_byte_w" (.mux passR.val (.litBV 0x50#8) (.litBV 0x3F#8))
 
     let uUart ← submodTyped "u_uart" uartMod [
-      SubInputWire.bind uartMod "tx_valid" uartTrigW (by decide),
-      SubInputWire.bind uartMod "tx_data"  uartByteW (by decide)
+      SubInputWire.bind uartMod "tx_valid" uartTrigW (by typed_submod_check),
+      SubInputWire.bind uartMod "tx_data"  uartByteW (by typed_submod_check)
     ]
 
-    let uartBusy := uUart.out "tx_busy" .bit (by decide)
-    let uartTxO  := uUart.out "tx_out"  .bit (by decide)
+    let uartBusy := uUart.out "tx_busy" .bit (by typed_submod_check)
+    let uartTxO  := uUart.out "tx_out"  .bit (by typed_submod_check)
 
     -- Always tick heartbeat & service cache backing memory requests in 1 cycle
     alwaysRule "rule_hb_and_mem" do
