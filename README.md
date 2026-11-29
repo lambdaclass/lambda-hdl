@@ -35,6 +35,9 @@ equivalence checking between artifacts, not by proof. Concretely:
 | Synthesized netlist ≡ RTL | `make pnr` / `make bitstream` (ECP5) and `make asic` (sky130): the same unbounded check against the cell models | Uses Yosys's cell models (ECP5) or Liberty functions (sky130); sky130 is additionally simulated with the real cell models |
 | A design satisfies its assertions | `make bmc`: Z3 BMC, k-induction, Spacer, a cover per property proof, mutants that must fail, and a check that reports which induction proofs are one-step | Properties are only as strong as written; AXI properties assume well-behaved slaves and bounded outstanding counts |
 
+The emitted direct SystemVerilog has also been run on an FPGA (AWS F2, VU47P). All 77 single-clock
+difftest cases matched the Lean trace on every cycle; see [scripts/hw/README.md](scripts/hw/README.md).
+
 Every check is fail-closed: a missing file, a tool error, an unexpected solver answer, or a mutant
 that is *not* caught makes the target fail.
 

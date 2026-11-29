@@ -28,9 +28,31 @@ cd <aws-fpga>/hdk/cl/examples/cl_lambdahdl/build/scripts
 python3 aws_build_dcp_from_cl.py -c cl_lambdahdl --no-encrypt   # must finish without timing failure
 # upload build/checkpoints/<tag>.Developer_CL.tar to S3, then:
 aws ec2 create-fpga-image --input-storage-location Bucket=...,Key=... --logs-storage-location Bucket=...,Key=...
-sudo fpga-load-local-image -S 0 -I <agfi-id>
+sudo fpga-load-local-image -S 0 -I <agfi-id>          # reload before EVERY run (see below)
+sudo setpci -s <app PF DBDF> COMMAND=0x06             # enable BAR memory decoding
 sudo python3 scripts/hw/f2_replay.py run gen/hw/cases.json gen/hw/cmds.txt --pci <app PF DBDF>
 ```
+
+The command list must come from the same `cases.json` the AFI was built from. Reload the AFI
+before each run: memories in the designs have no reset, so a second run would start from the
+previous run's contents, while the Lean trace starts from zeroed memories.
+
+## Results
+
+2026-11-29, f2.6xlarge (VU47P), aws-fpga v2.4.0, Vivado 2025.2, harness v5, AFI
+`agfi-0f5bb4e787e6afb8a`. The custom logic met post-route timing at 250 MHz (WNS +0.711 ns).
+
+- 77/77 cases bit-exact vs Lean: 21,650 checked reads, 0 mismatches. That covers 31 shipped designs
+  (FIFOs, skid buffers, UART, SPI, the cache, AXI blocks, BRAMs, the ULX3S SoC) and the directed and
+  random difftest cases.
+- A command list with one expected value flipped fails on exactly that word.
+
+Host-side pitfalls found on the way (both fixed in `f2_replay.py`):
+- `struct.pack_into` on the BAR mmap reached the device as several partial writes. The host now
+  uses one aligned 32-bit `ctypes` access per register.
+- AXI4-Lite reads can overtake posted writes. The host now fences before reads: it writes a
+  sequence number into unused bits and polls until it reads back. After each STEP it polls the edge
+  counter.
 
 AWS credentials come from your environment; nothing in this repository stores them.
 

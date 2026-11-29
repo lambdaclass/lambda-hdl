@@ -13,10 +13,10 @@ The same list is executed by the Verilator testbench (sim/hw/tb_f2_harness.cpp) 
 so a hardware pass means the board matched the Lean `stepModule` trace cycle for cycle.
 """
 
+import ctypes
 import json
 import mmap
 import os
-import struct
 import sys
 from pathlib import Path
 
@@ -70,23 +70,58 @@ def compile_script(cases_json, out_path):
 
 
 def run_hw(cases_json, cmds_path, dbdf):
+    """Execute the command list on the FPGA.
+
+    AXI4-Lite read and write channels are independent, so a read can be serviced before an earlier
+    posted write has reached the harness. Ordering is enforced explicitly:
+      - before the first read after any write, a FENCE writes a sequence number into the unused
+        upper bits of case 0's reset word and polls until it reads back (the harness applies writes
+        in order, so every earlier write has landed);
+      - after every STEP, poll the edge counter (0x14) until it shows that edge.
+    """
+    lay = json.loads(Path(cases_json).read_text())
     res = f"/sys/bus/pci/devices/{dbdf}/resource0"
     fd = os.open(res, os.O_RDWR | os.O_SYNC)
     mm = mmap.mmap(fd, 0x100000, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
-    rd = lambda a: struct.unpack_from("<I", mm, a)[0]
-
+    # One aligned 32-bit load/store per access. `struct.pack_into` on an mmap copies bytes and can
+    # reach the device as several partial PCIe writes, which the harness would count as several
+    # writes (it does not decode WSTRB).
+    word = lambda a: ctypes.c_uint32.from_buffer(mm, a)
+    rd = lambda a: word(a).value
     def wr(a, v):
-        struct.pack_into("<I", mm, a, v)
-        rd(0x0)  # read back to flush the posted write before the next command
+        word(a).value = v
 
+    def poll(addr, want, what):
+        for _ in range(1_000_000):
+            if rd(addr) == want:
+                return
+        raise SystemExit(f"[f2_replay] timeout waiting for {what} (0x{addr:x} != 0x{want:x})")
+
+    c0 = lay["cases"][0]
+    fence_addr = c0["base"] + 4 * c0["reset"]["word"]
+    last = {}  # last value written per address (to keep the fence word's real bit 0)
+    edges, seq, dirty = rd(0x14), 0, False
     fails, checked = [], 0
     for ln in Path(cmds_path).read_text().splitlines():
         f = ln.split()
         if f[0] == "W":
-            wr(int(f[1], 16), int(f[2], 16))
+            a, v = int(f[1], 16), int(f[2], 16)
+            wr(a, v)
+            last[a] = v
+            dirty = True
         elif f[0] == "S":
             wr(0x10, 1)
+            edges = (edges + 1) & 0xFFFFFFFF
+            poll(0x14, edges, "STEP edge")
+            dirty = False
         elif f[0] == "R":
+            if dirty:
+                seq = (seq + 1) & 0x7FFFFFFF
+                val = (seq << 1) | (last.get(fence_addr, 0) & 1)
+                wr(fence_addr, val)
+                last[fence_addr] = val
+                poll(fence_addr, val, "write fence")
+                dirty = False
             checked += 1
             got = rd(int(f[1], 16)) & int(f[3], 16)
             if got != int(f[2], 16):
@@ -94,7 +129,6 @@ def run_hw(cases_json, cmds_path, dbdf):
     per_case = {}
     for tag, e, g in fails:
         per_case.setdefault(tag.split(":")[0], []).append((tag, e, g))
-    lay = json.loads(Path(cases_json).read_text())
     for c in lay["cases"]:
         bad = per_case.get(c["case"])
         if bad:
