@@ -1,8 +1,8 @@
-.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys pnr ai_loop bitstream difftest xilinx tt asic clean
+.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit regress yosys pnr ai_loop bitstream difftest xilinx tt asic clean
 
 DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop SkidBuffer32 RRArbiter4 Sync2R1W256 ByteMaskBRAM256 LookupROM64 CombMACChain_ElasticPipe2 UARTTx SPIMaster DirectMappedCache16
 
-all: build gen firtool cppsim verilator bmc lec arcilator audit difftest xilinx
+all: build gen firtool cppsim verilator bmc lec arcilator audit regress difftest xilinx
 
 build:
 	lake build
@@ -21,7 +21,7 @@ firtool: gen
 cppsim: gen
 	@echo "=== Native C++17 Simulator Backend ==="
 	mkdir -p sim/obj_cppsim
-	c++ -O2 -std=c++17 sim/tb_cppsim.cpp -o sim/obj_cppsim/run_cppsim
+	c++ -O2 -std=c++17 -Wall -Wextra -Werror sim/tb_cppsim.cpp -o sim/obj_cppsim/run_cppsim
 	./sim/obj_cppsim/run_cppsim
 
 verilator: firtool
@@ -157,6 +157,56 @@ audit: build
 	@set -e; out=$$(lake env lean LambdaHDL/Proofs/Audit.lean 2>&1); \
 	printf '%s\n' "$$out"; \
 	printf '%s\n' "$$out" | python3 scripts/check_axioms.py
+
+regress: gen
+	@echo "=== Backend Bug Regression Suite (Lean reference vs Verilator / firtool / CppSim / z3; fail-closed) ==="
+	@test -s gen/regress/rejects.ok || { echo "[FAIL] gen/regress/rejects.ok missing (Lean-side regression checks did not run)"; exit 1; }
+	@sed 's/^/  /' gen/regress/rejects.ok
+	@mkdir -p sim/obj_regress
+	@set -e; for d in $$(cat gen/regress/sv.list); do \
+	  verilator --binary --timing -j 0 -Wall -Wno-UNUSED -Wno-DECLFILENAME -Wno-INITIALDLY -Wno-UNDRIVEN --top-module tb_$$d --Mdir sim/obj_regress/sv_$$d \
+	    gen/regress/tb_$$d.sv gen/regress/$$d.sv > sim/obj_regress/sv_$$d.log 2>&1 || { cat sim/obj_regress/sv_$$d.log; echo "[FAIL] Verilator build of direct SV $$d"; exit 1; }; \
+	  out=$$(./sim/obj_regress/sv_$$d/Vtb_$$d 2>&1) || { echo "$$out"; echo "[FAIL] direct SV $$d"; exit 1; }; \
+	  echo "$$out" | grep -q "REGRESS PASS" || { echo "$$out"; echo "[FAIL] direct SV $$d (no PASS line)"; exit 1; }; \
+	  echo "  [SV]  $$(echo "$$out" | grep 'REGRESS PASS')"; \
+	done
+	@set -e; for d in $$(cat gen/regress/fir.list); do \
+	  firtool --format=fir --disable-all-randomization --strip-debug-info --verification-flavor=if-else-fatal --lowering-options=disallowLocalVariables,disallowPackedArrays \
+	    gen/regress/$$d.fir -o gen/regress/$${d}_firtool.sv || { echo "[FAIL] firtool $$d"; exit 1; }; \
+	  verilator --binary --timing -j 0 -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME --top-module tb_$$d --Mdir sim/obj_regress/fir_$$d \
+	    gen/regress/tb_$$d.sv gen/regress/$${d}_firtool.sv > sim/obj_regress/fir_$$d.log 2>&1 || { cat sim/obj_regress/fir_$$d.log; echo "[FAIL] Verilator build of firtool SV $$d"; exit 1; }; \
+	  out=$$(./sim/obj_regress/fir_$$d/Vtb_$$d 2>&1) || { echo "$$out"; echo "[FAIL] firtool SV $$d"; exit 1; }; \
+	  echo "$$out" | grep -q "REGRESS PASS" || { echo "$$out"; echo "[FAIL] firtool SV $$d (no PASS line)"; exit 1; }; \
+	  echo "  [FIR] $$(echo "$$out" | grep 'REGRESS PASS')"; \
+	done
+	@set -e; for d in $$(cat gen/regress/cpp.list); do \
+	  c++ -O1 -std=c++17 -Wall -Wextra -Werror -Igen/regress gen/regress/tb_$$d.cpp -o sim/obj_regress/cpp_$$d || { echo "[FAIL] C++ build $$d"; exit 1; }; \
+	  out=$$(./sim/obj_regress/cpp_$$d 2>&1) || { echo "$$out"; echo "[FAIL] CppSim $$d"; exit 1; }; \
+	  echo "  [CPP] $$out"; \
+	done
+	@set -e; for f in $$(cat gen/regress/unsat.list); do \
+	  out=$$(z3 gen/regress/$$f.smt2 2>&1) || true; \
+	  if [ "$$out" != "unsat" ]; then echo "[FAIL] z3 $$f -> '$$out' (expected unsat)"; exit 1; fi; \
+	  echo "  [Z3]  $$f -> unsat"; \
+	done
+	@set -e; for f in $$(cat gen/regress/sat.list); do \
+	  out=$$(z3 gen/regress/$$f.smt2 2>&1) || true; \
+	  if [ "$$out" != "sat" ]; then echo "[FAIL] z3 $$f -> '$$out' (expected sat)"; exit 1; fi; \
+	  echo "  [Z3]  $$f -> sat (Spacer invariant)"; \
+	done
+	@firtool --format=fir --disable-all-randomization --strip-debug-info gen/regress/RegBBParams.fir -o gen/regress/RegBBParams_firtool.sv
+	@for p in 'WIDTH(4)' 'WIDTH(8)'; do \
+	  grep -q "$$p" gen/regress/RegBBParams_firtool.sv || { echo "[FAIL] firtool SV lost blackbox parameter $$p"; exit 1; }; \
+	  grep -q "$$p" gen/regress/RegBBParams.sv || { echo "[FAIL] direct SV lost blackbox parameter $$p"; exit 1; }; \
+	done
+	@test $$(grep -c "VendorDly" gen/regress/RegBBParams_firtool.sv) -ge 2 || { echo "[FAIL] firtool SV does not instantiate VendorDly twice"; exit 1; }
+	@echo "  [BB]  firtool + direct SV instantiate VendorDly with WIDTH=4 and WIDTH=8"
+	@rm -f gen/regress/refusal_selftest.smt2
+	@if lake exe lambda-hdl-gen --refusal-selftest > sim/obj_regress/refusal.log 2>&1; then \
+	  echo "[FAIL] generator exited 0 on a refused SMT2 script"; exit 1; fi
+	@test ! -e gen/regress/refusal_selftest.smt2 || { echo "[FAIL] refused SMT2 script was written"; exit 1; }
+	@echo "  [GEN] refused SMT2 emission -> nonzero exit: $$(grep -o 'SMT2 emitter refused.*' sim/obj_regress/refusal.log | head -n 1)"
+	@echo "=== REGRESSION SUITE PASSED ==="
 
 yosys: firtool
 	@set -e; for pair in SyncBRAM256:gen/SyncBRAM256.sv Sync2R1W256:gen/Sync2R1W256.sv ByteMaskBRAM256:gen/ByteMaskBRAM256.sv LookupROM64:gen/LookupROM64.sv AsyncFIFO4DualClk:gen/AsyncFIFO4DualClk.sv DualCoreTop:gen/DualCoreTop_firtool.sv SkidBuffer32:gen/SkidBuffer32.sv SplitToAXI4Bridge:gen/SplitToAXI4Bridge.sv AXI4LiteCSR:gen/AXI4LiteCSR.sv AXI4Mux4:gen/AXI4Mux4.sv AXI4BurstDMA:gen/AXI4BurstDMA.sv AXI4Crossbar2x2:gen/AXI4Crossbar2x2.sv AXISWidthUp32to64:gen/AXISWidthUp32to64.sv UARTTx:gen/UARTTx.sv SPIMaster:gen/SPIMaster.sv DirectMappedCache16:gen/DirectMappedCache16.sv; do \

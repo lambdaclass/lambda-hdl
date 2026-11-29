@@ -380,6 +380,6 @@ theorem stepModule_autoSchedule_perm_eq (fuel : Nat) (lookupMod : String → Opt
       rs'.foldl (LambdaHDL.stepRule rEnv) st.regs =
         (autoScheduleRules (m.regs.map (·.name)) m.rules).foldl (LambdaHDL.stepRule rEnv) st.regs :=
     fun rEnv => autoSchedule_perm_sound (m.regs.map (·.name)) m.rules rEnv st.regs rs' hPerm
-  cases fuel <;> simp only [hRuleEq]
+  cases fuel <;> simp only [hRuleEq, LambdaHDL.combPortCount]
 
 end LambdaHDL.AutoSchedule

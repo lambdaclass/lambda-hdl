@@ -611,7 +611,11 @@ theorem stepModule_opt_eq (fuel : Nat) (lookupMod : String → Option HModule)
     (m : HModule) (st : ModState) (inEnv : HEnv) :
     LambdaHDL.stepModule fuel lookupMod m.opt st inEnv =
       LambdaHDL.stepModule fuel lookupMod m st inEnv := by
-  unfold LambdaHDL.stepModule HModule.opt
+  have hP : LambdaHDL.combPortCount m.opt = LambdaHDL.combPortCount m := by
+    simp only [LambdaHDL.combPortCount, HModule.opt, List.map_map, Function.comp_def, List.length_map]
+  unfold LambdaHDL.stepModule
+  rw [hP]
+  unfold HModule.opt
   have hmemEq : ∀ (rEnv : HEnv) (memName : String),
       (match (m.mems.map optMemDecl).find? (fun (mem : MemDecl) => mem.name == memName) with
         | some mem =>

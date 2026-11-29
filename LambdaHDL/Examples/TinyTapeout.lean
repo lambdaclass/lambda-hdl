@@ -82,22 +82,22 @@ def ttTop : HModule :=
     let pushW ← wire "push_w" (wS2.val &&& ~~~wS3.val)
 
     let uUart ← submodTyped "u_uart" uartMod [
-      SubInputWire.bind uartMod "tx_valid" holdV.val (by decide),
-      SubInputWire.bind uartMod "tx_data"  holdD.val (by decide)
+      SubInputWire.bind uartMod "tx_valid" holdV.val (by typed_submod_check),
+      SubInputWire.bind uartMod "tx_data"  holdD.val (by typed_submod_check)
     ]
-    let uartReady := uUart.out "tx_ready" .bit (by decide)
-    let uartBusy  := uUart.out "tx_busy"  .bit (by decide)
-    let uartTxO   := uUart.out "tx_out"   .bit (by decide)
+    let uartReady := uUart.out "tx_ready" .bit (by typed_submod_check)
+    let uartBusy  := uUart.out "tx_busy"  .bit (by typed_submod_check)
+    let uartTxO   := uUart.out "tx_out"   .bit (by typed_submod_check)
 
     let uFifo ← submodTyped "u_fifo" fifoMod [
-      SubInputWire.bind fifoMod "enq_valid" pushW (by decide),
-      SubInputWire.bind fifoMod "enq_data"  dS2.val (by decide),
-      SubInputWire.bind fifoMod "deq_ready" (~~~holdV.val) (by decide)
+      SubInputWire.bind fifoMod "enq_valid" pushW (by typed_submod_check),
+      SubInputWire.bind fifoMod "enq_data"  dS2.val (by typed_submod_check),
+      SubInputWire.bind fifoMod "deq_ready" (~~~holdV.val) (by typed_submod_check)
     ]
-    let fifoEnqReady := uFifo.out "enq_ready" .bit     (by decide)
-    let fifoDeqValid := uFifo.out "deq_valid" .bit     (by decide)
-    let fifoDeqData  := uFifo.out "deq_data"  (.bv 8)  (by decide)
-    let fifoOcc      := uFifo.out "occ"       (.bv 3)  (by decide)
+    let fifoEnqReady := uFifo.out "enq_ready" .bit     (by typed_submod_check)
+    let fifoDeqValid := uFifo.out "deq_valid" .bit     (by typed_submod_check)
+    let fifoDeqData  := uFifo.out "deq_data"  (.bv 8)  (by typed_submod_check)
+    let fifoOcc      := uFifo.out "occ"       (.bv 3)  (by typed_submod_check)
 
     alwaysRule "rule_sync" do
       dS1 <== uiIn

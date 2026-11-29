@@ -374,7 +374,10 @@ theorem stepModule_dce_eq (fuel : Nat) (lookupMod : String → Option HModule)
     (hNoSubs : m.submods = []) (hTS : TopSorted m.wires) :
     LambdaHDL.stepModule fuel lookupMod (dceModule m) st inEnv =
       LambdaHDL.stepModule fuel lookupMod m st inEnv := by
-  unfold LambdaHDL.stepModule dceModule
+  have hP : LambdaHDL.combPortCount (dceModule m) = LambdaHDL.combPortCount m := rfl
+  unfold LambdaHDL.stepModule
+  rw [hP]
+  unfold dceModule
   simp only [hNoSubs, List.foldl_nil]
   let env0 := m.inputs.foldl (fun (env : HEnv) p => env.setVal (t := p.ty) p.name (inEnv.lookup p.ty p.name)) st.regs
   let env1 := m.mems.foldl (fun (env : HEnv) (mem : MemDecl) =>
@@ -388,8 +391,6 @@ theorem stepModule_dce_eq (fuel : Nat) (lookupMod : String → Option HModule)
     | .combLUT => env) env0
   let dceW := dceWires (moduleLiveRoots m) m.wires
   have hTSdce : TopSorted dceW := topSorted_of_sublist (dceWires_sublist (moduleLiveRoots m) m.wires) hTS
-  have hEnv2Agree : EnvAgreeOn (moduleLiveRoots m) (evalWires env1 dceW) (evalWires env1 m.wires) :=
-    fun ty nm hnm => dceWires_sound env1 (moduleLiveRoots m) m.wires ty nm hnm
   have hMemAllSub : ∀ mem ∈ m.mems,
       (∀ p ∈ mem.rAddr.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
       (∀ p ∈ mem.rEn.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
@@ -433,25 +434,39 @@ theorem stepModule_dce_eq (fuel : Nat) (lookupMod : String → Option HModule)
       (∀ p ∈ mem.rAddr.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
       (∀ rp ∈ mem.extraReads, ∀ p ∈ rp.rAddr.freeRefs, p.1 ∈ moduleLiveRoots m) :=
     fun mem hmem => ⟨(hMemAllSub mem hmem).1, fun rp hrp => ((hMemAllSub mem hmem).2.2.2.2.2.1 rp hrp).1⟩
-  let env3Dce  := loadCombMems st (evalWires env1 dceW) m.mems
-  let env3Orig := loadCombMems st (evalWires env1 m.wires) m.mems
-  have ⟨combWrites, hW1, hW2⟩ := loadCombMems_same_writes st (moduleLiveRoots m) m.mems hMemCombSub
-    (evalWires env1 dceW) (evalWires env1 m.wires) hEnv2Agree
-  let env3Clean := applyBVWrites env1 combWrites
-  have hAgree : EnvAgreeOn (moduleLiveRoots m) (evalWires env3Dce dceW) (evalWires env3Orig m.wires) := by
-    intro ty nm hnm
-    have h1 : (evalWires env3Dce dceW).lookup ty nm = (evalWires env3Clean dceW).lookup ty nm :=
-      evalWires_lookup_idem_helper dceW hTSdce env3Dce env3Clean (fun t' nm' hOut => by
-        rw [show env3Dce = applyBVWrites (evalWires env1 dceW) combWrites from hW1]
-        exact applyBVWrites_lookup_eq combWrites t' nm' _ _
-          (evalWires_lookup_outside env1 dceW t' nm' hOut)) ty nm
-    have h2 : (evalWires env3Orig m.wires).lookup ty nm = (evalWires env3Clean m.wires).lookup ty nm :=
-      evalWires_lookup_idem_helper m.wires hTS env3Orig env3Clean (fun t' nm' hOut => by
-        rw [show env3Orig = applyBVWrites (evalWires env1 m.wires) combWrites from hW2]
-        exact applyBVWrites_lookup_eq combWrites t' nm' _ _
-          (evalWires_lookup_outside env1 m.wires t' nm' hOut)) ty nm
+  -- Settling rounds: the DCE'd and original modules agree on every signal outside the wire names
+  let roundD : HEnv → HEnv := fun e => loadCombMems st (evalWires e dceW) m.mems
+  let roundO : HEnv → HEnv := fun e => loadCombMems st (evalWires e m.wires) m.mems
+  have hRoundOff : ∀ e1 e2 : HEnv,
+      (∀ t nm, (∀ w ∈ m.wires, ¬(w.name = nm ∧ w.ty = t)) → e1.lookup t nm = e2.lookup t nm) →
+      (∀ t nm, (∀ w ∈ m.wires, ¬(w.name = nm ∧ w.ty = t)) → (roundD e1).lookup t nm = (roundO e2).lookup t nm) := by
+    intro e1 e2 hOff
+    have hEq := evalWires_lookup_idem_helper m.wires hTS e1 e2 hOff
+    have hA : EnvAgreeOn (moduleLiveRoots m) (evalWires e1 dceW) (evalWires e2 m.wires) :=
+      fun ty nm hnm => (dceWires_sound e1 (moduleLiveRoots m) m.wires ty nm hnm).trans (hEq ty nm)
+    obtain ⟨ws, h1, h2⟩ := loadCombMems_same_writes st (moduleLiveRoots m) m.mems hMemCombSub _ _ hA
+    intro t nm hOut
+    show (loadCombMems st (evalWires e1 dceW) m.mems).lookup t nm =
+      (loadCombMems st (evalWires e2 m.wires) m.mems).lookup t nm
     rw [h1, h2]
-    exact dceWires_sound env3Clean (moduleLiveRoots m) m.wires ty nm hnm
+    apply applyBVWrites_lookup_eq
+    rw [evalWires_lookup_outside e1 dceW t nm
+          (fun w hw => hOut w ((dceWires_sublist (moduleLiveRoots m) m.wires).subset hw)),
+        evalWires_lookup_outside e2 m.wires t nm hOut]
+    exact hOff t nm hOut
+  have hIter : ∀ n : Nat,
+      (∀ t nm, (∀ w ∈ m.wires, ¬(w.name = nm ∧ w.ty = t)) →
+        (Nat.repeat roundD n env1).lookup t nm = (Nat.repeat roundO n env1).lookup t nm) := by
+    intro n
+    induction n with
+    | zero => intro _ _ _; rfl
+    | succ n ih => exact hRoundOff _ _ ih
+  let env3Dce  := roundD (Nat.repeat roundD (LambdaHDL.combPortCount m) env1)
+  let env3Orig := roundO (Nat.repeat roundO (LambdaHDL.combPortCount m) env1)
+  have hOff3 := hRoundOff _ _ (hIter (LambdaHDL.combPortCount m))
+  have hAgree : EnvAgreeOn (moduleLiveRoots m) (evalWires env3Dce dceW) (evalWires env3Orig m.wires) :=
+    fun ty nm hnm => (dceWires_sound env3Dce (moduleLiveRoots m) m.wires ty nm hnm).trans
+      (evalWires_lookup_idem_helper m.wires hTS env3Dce env3Orig hOff3 ty nm)
   let rDce := evalWires env3Dce dceW
   let rOrig := evalWires env3Orig m.wires
   have hMemEq :
@@ -648,7 +663,8 @@ theorem stepModule_cseOutputs_eq (fuel : Nat) (lookupMod : String → Option HMo
     LambdaHDL.stepModule fuel lookupMod (cseOutputsModule m) st inEnv =
       LambdaHDL.stepModule fuel lookupMod m st inEnv := by
   unfold LambdaHDL.stepModule cseOutputsModule
-  simp only [hNoMems, hNoSubs, List.foldl_nil, List.find?_nil]
+  simp only [LambdaHDL.combPortCount, hNoMems, hNoSubs, List.map_nil, List.sum_nil, Nat.add_zero,
+    Nat.repeat, List.foldl_nil, List.find?_nil]
   let env0 := m.inputs.foldl (fun (env : HEnv) p => env.setVal (t := p.ty) p.name (inEnv.lookup p.ty p.name)) st.regs
   let baseE := evalWires env0 m.wires
   have hGood0 : LambdaHDL.DAG.stateGood baseE ({} : LambdaHDL.DAG.CSEState) :=

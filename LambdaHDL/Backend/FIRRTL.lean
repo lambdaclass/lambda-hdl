@@ -58,7 +58,8 @@ private def emitModIdx (n idxW : Nat) (ixExpr : String) : String :=
     else s!"bits({ixExpr}, {bitsNeeded - 1}, 0)"
   else
     let bitsNeeded := clog2 n
-    s!"bits(rem({ixExpr}, UInt<{max idxW bitsNeeded}>({n})), {bitsNeeded - 1}, 0)"
+    -- `rem` has width min(idxW, litW); pad to `bitsNeeded` first so `bits` never exceeds it
+    s!"bits(pad(rem({ixExpr}, UInt<{max idxW bitsNeeded}>({n})), {bitsNeeded}), {bitsNeeded - 1}, 0)"
 
 /-- Emit a FIRRTL 4.0 expression for an already-optimized `HExpr`.
     May emit helper `wire`/`node` statements for `vecLit` or sub-expressions requiring references. -/
@@ -109,12 +110,20 @@ private partial def emitExpr (indent : String) : {t : HType} → HExpr t → Emi
     let shLow := if sw <= shBits then ssh else s!"bits({ssh}, {shBits - 1}, 0)"
     let shifted := s!"bits(dshl({sa}, {shLow}), {w' - 1}, 0)"
     return s!"mux(geq({ssh}, UInt<{max sw (clog2 (w' + 1))}>({w'})), UInt<{w'}>(0), {shifted})"
-  | _, .bvShr a sh => do
+  | _, .bvShr (w := w) (sw := sw) a sh => do
+    -- Saturate like `bvShl`: firtool rejects constant shift amounts >= 2^31
     let sa ← emitExpr indent a; let ssh ← emitExpr indent sh
-    return s!"dshr({sa}, {ssh})"
-  | _, .bvAshr a sh => do
+    let w' := max w 1
+    let shBits := min (max sw 1) (clog2 (w' + 1))
+    let shLow := if sw <= shBits then ssh else s!"bits({ssh}, {shBits - 1}, 0)"
+    return s!"mux(geq({ssh}, UInt<{max sw (clog2 (w' + 1))}>({w'})), UInt<{w'}>(0), dshr({sa}, {shLow}))"
+  | _, .bvAshr (w := w) (sw := sw) a sh => do
     let sa ← emitExpr indent a; let ssh ← emitExpr indent sh
-    return s!"asUInt(dshr(asSInt({sa}), {ssh}))"
+    let w' := max w 1
+    let shBits := min (max sw 1) (clog2 (w' + 1))
+    let shLow := if sw <= shBits then ssh else s!"bits({ssh}, {shBits - 1}, 0)"
+    let fill := s!"asUInt(dshr(asSInt({sa}), UInt<{clog2 (w' + 1)}>({w' - 1})))"
+    return s!"mux(geq({ssh}, UInt<{max sw (clog2 (w' + 1))}>({w'})), {fill}, asUInt(dshr(asSInt({sa}), {shLow})))"
   | _, .bvEq a b => do
     let sa ← emitExpr indent a; let sb ← emitExpr indent b
     return s!"eq({sa}, {sb})"
@@ -193,7 +202,8 @@ private def isPureROM (mem : MemDecl) : Bool :=
 /-- Emit one `HModule` in FIRRTL 4.0 syntax (`public module` when `isTop = true`).
     Supports both single-clock (`clock`/`reset`) and true multi-clock CDC modules (`m.allDomains`),
     2R1W multi-port memories (`extraReads`), byte-masked writes (`wStrb`), and pre-initialized ROMs (`initData`). -/
-def emitModule (m : HModule) (isTop : Bool) : String :=
+def emitModule (m : HModule) (isTop : Bool)
+    (bbName : BlackBoxInst → String := (·.moduleName)) : String :=
   let header := s!"  {if isTop then "public " else ""}module {m.name} :"
   let clkPorts : Array String :=
     m.allDomains.toArray.flatMap fun dom => #[
@@ -256,7 +266,7 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
         emitStmt s!"    wire {mem.name}_rdata : UInt<{dw}>"
         match mem.kind with
         | .syncBRAM =>
-          emitStmt s!"    reg {mem.name}_rdata_r : UInt<{dw}>, {dom.clkName}"
+          emitStmt s!"    regreset {mem.name}_rdata_r : UInt<{dw}>, {dom.clkName}, {rstExpr}, UInt<{dw}>(0)"
           emitStmt s!"    connect {mem.name}_rdata, {mem.name}_rdata_r"
         | .combLUT =>
           emitStmt s!"    connect {mem.name}_rdata, {rDataExpr}"
@@ -266,7 +276,7 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
           emitStmt s!"    wire {mem.name}_{rp.suffix}_rdata : UInt<{dw}>"
           match mem.kind with
           | .syncBRAM =>
-            emitStmt s!"    reg {mem.name}_{rp.suffix}_rdata_r : UInt<{dw}>, {dom.clkName}"
+            emitStmt s!"    regreset {mem.name}_{rp.suffix}_rdata_r : UInt<{dw}>, {dom.clkName}, {rstExpr}, UInt<{dw}>(0)"
             emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {mem.name}_{rp.suffix}_rdata_r"
           | .combLUT =>
             emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {rpExpr}"
@@ -283,7 +293,7 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
       for op in sub.outPorts do
         emitStmt s!"    node {sub.instName}_{op.name} = {sub.instName}.{op.name}"
     for bb in m.blackboxes do
-      emitStmt s!"    inst {bb.instName} of {bb.moduleName}"
+      emitStmt s!"    inst {bb.instName} of {bbName bb}"
       if bb.hasClock then
         emitStmt s!"    connect {bb.instName}.{m.domain.clkName}, {m.domain.clkName}"
         emitStmt s!"    connect {bb.instName}.{m.domain.rstName}, {m.domain.rstName}"
@@ -420,7 +430,9 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
     -- 9. Synchronous formal assertions (`HAssert`) & assume-guarantee contracts (`HAssume`)
     for a in m.asserts do
       let condStr ← emitExpr "    " a.cond.opt
-      emitStmt s!"    assert({m.domain.clkName}, {condStr}, not({m.domain.rstName}), \"{a.msg}\") : {a.name}"
+      -- Enable = "not in reset", respecting reset polarity (active-low: enable = rst_n)
+      let enExpr := if m.domain.resetActiveHigh then s!"not({m.domain.rstName})" else m.domain.rstName
+      emitStmt s!"    assert({m.domain.clkName}, {condStr}, {enExpr}, \"{a.msg}\") : {a.name}"
     for a in m.assumes do
       let condStr ← emitExpr "    " a.cond.opt
       emitStmt s!"    ; formal assume {a.name} ({a.msg}): {condStr}"
@@ -434,8 +446,8 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
   let lines := #[header] ++ clkPorts ++ inPorts ++ outPorts ++ #[""] ++ st.stmts
   String.intercalate "\n" lines.toList
 
-private def emitExtModule (clkName rstName : String) (bb : BlackBoxInst) : String := Id.run do
-  let mut lines : Array String := #[s!"  extmodule {bb.moduleName} :"]
+private def emitExtModule (clkName rstName : String) (bb : BlackBoxInst) (firName : String) : String := Id.run do
+  let mut lines : Array String := #[s!"  extmodule {firName} :"]
   if bb.hasClock then
     lines := lines.push s!"    input {clkName} : Clock"
     lines := lines.push s!"    input {rstName} : UInt<1>"
@@ -453,11 +465,20 @@ private def emitExtModule (clkName rstName : String) (bb : BlackBoxInst) : Strin
 /-- Emit a complete hierarchical `HDesign` as a FIRRTL 4.0 circuit (including `extmodule` BlackBoxes!). -/
 def emitDesign (d : HDesign) : String :=
   let header := s!"FIRRTL version 4.0.0\ncircuit {d.top} :\n"
-  let (_, extMods) := d.modules.foldl (fun (acc : List String × List String) m =>
+  -- One `extmodule` per DISTINCT (primitive, parameter set): FIRRTL parameters live on the
+  -- extmodule, so instances with different parameters need different FIRRTL names (all with
+  -- `defname = <primitive>`); the first parameter set keeps the plain primitive name.
+  let (keys, extMods) := d.modules.foldl (fun (acc : List ((String × List (String × String)) × String) × List String) m =>
     m.blackboxes.foldl (fun (seen, out) bb =>
-      if seen.contains bb.moduleName then (seen, out)
-      else (bb.moduleName :: seen, out ++ [emitExtModule m.domain.clkName m.domain.rstName bb])) acc) ([], [])
-  let mods := d.modules.map fun m => emitModule m (m.name == d.top)
+      let key := (bb.moduleName, bb.params)
+      if seen.any (·.1 == key) then (seen, out)
+      else
+        let k := (seen.filter (·.1.1 == bb.moduleName)).length
+        let firName := if k == 0 then bb.moduleName else s!"{bb.moduleName}_lhdl_p{k}"
+        (seen ++ [(key, firName)], out ++ [emitExtModule m.domain.clkName m.domain.rstName bb firName])) acc) ([], [])
+  let bbName (bb : BlackBoxInst) : String :=
+    ((keys.find? (·.1 == (bb.moduleName, bb.params))).map (·.2)).getD bb.moduleName
+  let mods := d.modules.map fun m => emitModule m (m.name == d.top) bbName
   header ++ String.intercalate "\n\n" (extMods ++ mods) ++ "\n"
 
 /-- Convenience helper to emit a standalone single `HModule` as a FIRRTL 4.0 circuit. -/

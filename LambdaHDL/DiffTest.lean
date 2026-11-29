@@ -170,7 +170,7 @@ structure CaseResult where
   assertFail : Option Nat
 
 def isFlat (d : HDesign) (top : HModule) : Bool :=
-  d.modules.length == 1 && top.submods.isEmpty && top.blackboxes.isEmpty
+  d.modules.length == 1 && top.submods.isEmpty && top.blackboxes.isEmpty && top.extraDomains.isEmpty
 
 def emitCase (outDir : System.FilePath) (caseName kind : String) (seed : UInt64)
     (d : HDesign) (cycles : Nat) (features : List String := []) : IO CaseResult := do
@@ -267,8 +267,10 @@ def caseProfile (seed : UInt64) (i : Nat) : Profile :=
   if i % 3 == 0 then Profile.clean
   else
     let m : RandM Profile := do
-      return { zeroWidth := ← chance 35, w1Ext := ← chance 35, nonPow2Idx := ← chance 35,
-               narrowIdx := ← chance 35, lowRstAssert := ← chance 35, initRam := ← chance 35,
+      -- zero-width types and writable-RAM initData are statically rejected by `Check` now
+      -- (covered by `Directed.rejected`), so random cases no longer generate them.
+      return { zeroWidth := false, w1Ext := ← chance 35, nonPow2Idx := ← chance 35,
+               narrowIdx := ← chance 35, lowRstAssert := ← chance 35, initRam := false,
                combChain := ← chance 35, hugeShift := ← chance 35, strb8 := ← chance 35 }
     (m.run { rng := seed ^^^ 0xF00DF00D }).1
 
@@ -292,6 +294,13 @@ def runMain (args : List String) : IO UInt32 := do
       if want nm then
         let r ← emitCase outDir nm "directed" (caseSeed o.seed (200000 + i)) d o.cycles
         names := names.push r.name
+  if o.shipped then
+    for d in Directed.rejected do
+      match LambdaHDL.Check.checkDesign d with
+      | .ok () =>
+        IO.eprintln s!"[difftest] dir_{d.top}: checkDesign ACCEPTED a design it must reject"
+        return 1
+      | .error e => IO.println s!"[difftest] dir_{d.top}: rejected by checkDesign as required ({e})"
   let mut rejected := 0
   for i in [0:o.n] do
     let nm := s!"rand_{o.seed}_{i}"

@@ -41,3 +41,4 @@ import LambdaHDL.Examples.ULX3STop
 import LambdaHDL.Examples.TinyTapeout
 import LambdaHDL.Examples.WideMulPipe
 import LambdaHDL.Examples.XilinxUltraScale
+import LambdaHDL.Examples.Regressions
