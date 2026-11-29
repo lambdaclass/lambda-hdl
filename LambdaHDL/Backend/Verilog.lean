@@ -81,6 +81,11 @@ where
       if rest.isEmpty then s!"[0:{n - 1}]" else s!"[0:{n - 1}]{rest}"
     | _ => ""
 
+/-- Declare an internal temporary that is ALWAYS a packed vector (`logic [w-1:0]`, even for
+    `w = 1`) so part-selects such as `tmp[0:0]` on it are legal SystemVerilog. -/
+private def svTmpDecl (name : String) (w : Nat) : String :=
+  s!"  logic [{max w 1 - 1}:0] {svIdent name};"
+
 /-- Emit reset assignment lines for any `HType` value (scalar or `Vec n`). -/
 private def emitResetAssigns (indent : String) (lhs : String) : (t : HType) → t.denote → List String
   | .bit, b  => [s!"{indent}{lhs} <= 1'b{if b then 1 else 0};"]
@@ -92,18 +97,31 @@ private def emitResetAssigns (indent : String) (lhs : String) : (t : HType) → 
 /-- Emit index modulo `n` in SystemVerilog (always binds wide expressions to a temp wire so
     part-selects are 100% valid IEEE 1800-2017 SystemVerilog in Yosys and Verilator!). -/
 private def emitModIdx (n idxW : Nat) (ixExpr : String) : EmitM String := do
+  -- The returned index is ALWAYS exactly `clog2 n` bits wide (lint-clean: no WIDTH warnings).
+  let idxW := max idxW 1
   if n <= 1 then
     return "1'b0"
   else if isPow2 n then
     let b := clog2 n
-    if idxW <= b then return ixExpr
-    else
-      let tmp ← freshName "mi"
-      emitDecl (svVarDecl tmp (.bv (max idxW 1)))
-      emitAssign s!"  assign {tmp} = {ixExpr};"
-      return s!"{tmp}[{b - 1}:0]"
+    let tmp ← freshName "mi"
+    emitDecl (svTmpDecl tmp idxW)
+    emitAssign s!"  assign {tmp} = {ixExpr};"
+    if idxW == b then return tmp
+    else if idxW > b then return s!"{tmp}[{b - 1}:0]"
+    else return s!"\{{b - idxW}'d0, {tmp}}"
   else
-    return s!"(({ixExpr}) % {n})"
+    -- Bind the index to an `idxW`-wide temp FIRST so carries of e.g. `a + b` are truncated to
+    -- `idxW` bits (as in Lean `BitVec` semantics), then reduce `% n` at a fixed width.
+    let b := clog2 n
+    let cw := max idxW b
+    let tmp ← freshName "mi"
+    emitDecl (svTmpDecl tmp idxW)
+    emitAssign s!"  assign {tmp} = {ixExpr};"
+    let ext := if cw == idxW then tmp else s!"\{{cw - idxW}'d0, {tmp}}"
+    let rem ← freshName "mr"
+    emitDecl (svTmpDecl rem cw)
+    emitAssign s!"  assign {rem} = {ext} % {cw}'d{n};"
+    if cw == b then return rem else return s!"{rem}[{b - 1}:0]"
 
 private def resetCond (dom : ClockDomain) : String :=
   if dom.resetActiveHigh then dom.rstName else s!"!{dom.rstName}"
@@ -141,12 +159,12 @@ private partial def emitExpr : {t : HType} → HExpr t → EmitM String
     else if lo + len' <= w then
       -- Bind non-identifier expression to a temporary wire so part-select is always valid SV
       let tmp ← freshName "sl"
-      emitDecl (svVarDecl tmp (.bv (max w 1)))
+      emitDecl (svTmpDecl tmp w)
       emitAssign s!"  assign {tmp} = {sa};"
       return s!"{tmp}[{lo + len' - 1}:{lo}]"
     else
       let tmp ← freshName "sl"
-      emitDecl (svVarDecl tmp (.bv (max w 1)))
+      emitDecl (svTmpDecl tmp w)
       emitAssign s!"  assign {tmp} = {sa};"
       let padW := lo + len' - w
       return s!"\{{padW}'d0, {tmp}[{w - 1}:{lo}]}"
@@ -161,7 +179,7 @@ private partial def emitExpr : {t : HType} → HExpr t → EmitM String
     else if ow > w' then return s!"\{{ow - w'}'d0, {sa}}"
     else
       let tmp ← freshName "zx"
-      emitDecl (svVarDecl tmp (.bv w'))
+      emitDecl (svTmpDecl tmp w')
       emitAssign s!"  assign {tmp} = {sa};"
       return s!"{tmp}[{ow - 1}:0]"
   | _, .bvSext (w := w) a outW => do
@@ -171,13 +189,13 @@ private partial def emitExpr : {t : HType} → HExpr t → EmitM String
     if ow == w' then return sa
     else if ow > w' then
       let tmp ← freshName "sx"
-      emitDecl (svVarDecl tmp (.bv w'))
+      emitDecl (svTmpDecl tmp w')
       emitAssign s!"  assign {tmp} = {sa};"
       let rep := ow - w'
       return s!"\{\{{rep}\{{tmp}[{w' - 1}]}}, {tmp}}"
     else
       let tmp ← freshName "sx"
-      emitDecl (svVarDecl tmp (.bv w'))
+      emitDecl (svTmpDecl tmp w')
       emitAssign s!"  assign {tmp} = {sa};"
       return s!"{tmp}[{ow - 1}:0]"
   | _, .mux (t := t) c tV fV => do

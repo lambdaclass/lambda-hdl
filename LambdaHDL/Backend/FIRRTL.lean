@@ -58,7 +58,8 @@ private def emitModIdx (n idxW : Nat) (ixExpr : String) : String :=
     else s!"bits({ixExpr}, {bitsNeeded - 1}, 0)"
   else
     let bitsNeeded := clog2 n
-    s!"bits(rem({ixExpr}, UInt<{max idxW bitsNeeded}>({n})), {bitsNeeded - 1}, 0)"
+    -- `rem` has width min(idxW, litW); pad to `bitsNeeded` first so `bits` never exceeds it
+    s!"bits(pad(rem({ixExpr}, UInt<{max idxW bitsNeeded}>({n})), {bitsNeeded}), {bitsNeeded - 1}, 0)"
 
 /-- Emit a FIRRTL 4.0 expression for an already-optimized `HExpr`.
     May emit helper `wire`/`node` statements for `vecLit` or sub-expressions requiring references. -/
@@ -418,7 +419,9 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
     -- 9. Synchronous formal assertions (`HAssert`) & assume-guarantee contracts (`HAssume`)
     for a in m.asserts do
       let condStr ← emitExpr "    " a.cond.opt
-      emitStmt s!"    assert({m.domain.clkName}, {condStr}, not({m.domain.rstName}), \"{a.msg}\") : {a.name}"
+      -- Enable = "not in reset", respecting reset polarity (active-low: enable = rst_n)
+      let enExpr := if m.domain.resetActiveHigh then s!"not({m.domain.rstName})" else m.domain.rstName
+      emitStmt s!"    assert({m.domain.clkName}, {condStr}, {enExpr}, \"{a.msg}\") : {a.name}"
     for a in m.assumes do
       let condStr ← emitExpr "    " a.cond.opt
       emitStmt s!"    ; formal assume {a.name} ({a.msg}): {condStr}"
