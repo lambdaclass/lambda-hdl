@@ -1,3 +1,5 @@
+import Std.Data.HashMap
+import Std.Data.HashSet
 import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
@@ -170,59 +172,98 @@ partial def exprHasZeroWidth {t : HType} (e : HExpr t) : Bool :=
 /-- Combinational support of a module's outputs: for every output port, the list of input ports
     it depends on WITHOUT crossing a register or `syncBRAM` latch (through wires, `combLUT` reads,
     and recursively through child submodules). Unknown children (or exhausted `fuel`) are treated
-    conservatively: every child output depends on every child input. -/
+    conservatively: every child output depends on every child input.
+    Uses `Std.HashMap`/`Std.HashSet`, per-child-module memoization, and Gauss-Seidel early-exit
+    fixed-point iteration so large hierarchical designs (e.g. 4-core GPU SoCs) run in milliseconds. -/
 def combOutputSupport (fuel : Nat) (lookupMod : String → Option HModule) (m : HModule) :
-    List (String × List String) :=
-  let childSupport (sub : SubModInst) : String → List String :=
+    List (String × List String) := Id.run do
+  -- Memoize child module support once per distinct `moduleName`
+  let mut childCache : Std.HashMap String (Std.HashMap String (List String)) := {}
+  if let fuel' + 1 := fuel then
+    for sub in m.submods do
+      if !childCache.contains sub.moduleName then
+        if let some cm := lookupMod sub.moduleName then
+          let sup := combOutputSupport fuel' lookupMod cm
+          let mut sm : Std.HashMap String (List String) := {}
+          for (o, ps) in sup do sm := sm.insert o ps
+          childCache := childCache.insert sub.moduleName sm
+  let childSupport (sub : SubModInst) (outPort : String) : List String :=
     match fuel with
-    | 0 => fun _ => sub.inWires.map (·.portName)
-    | fuel' + 1 =>
-      match lookupMod sub.moduleName with
-      | none => fun _ => sub.inWires.map (·.portName)
-      | some cm =>
-        let sup := combOutputSupport fuel' lookupMod cm
-        fun o => ((sup.find? (·.1 == o)).map (·.2)).getD []
-  -- node := (name, referenced signal names)
-  let nodes : List (String × List String) :=
-    (m.wires.map fun w => (w.name, w.expr.freeRefs.map (·.1))) ++
-    (m.mems.flatMap fun mem =>
-      match mem.kind with
-      | .combLUT =>
-        (mem.name ++ "_rdata", mem.rAddr.freeRefs.map (·.1)) ::
-          mem.extraReads.map fun rp => (s!"{mem.name}_{rp.suffix}_rdata", rp.rAddr.freeRefs.map (·.1))
-      | .syncBRAM => []) ++
-    (m.submods.flatMap fun sub =>
-      let sup := childSupport sub
-      sub.outPorts.map fun op =>
-        let ports := sup op.name
-        (sub.instName ++ "_" ++ op.name,
-          (sub.inWires.filter fun iw => ports.contains iw.portName).flatMap fun iw => iw.expr.freeRefs.map (·.1)))
-  let inputNames := m.inputs.map (·.name)
-  let depsOf (tbl : List (String × List String)) (nm : String) : List String :=
-    if inputNames.contains nm then [nm] else ((tbl.find? (·.1 == nm)).map (·.2)).getD []
-  let step (tbl : List (String × List String)) : List (String × List String) :=
-    nodes.map fun (nm, refs) => (nm, (refs.flatMap (depsOf tbl)).eraseDups)
-  let tbl := (List.range (nodes.length + 1)).foldl (fun t _ => step t) []
-  m.outputs.map fun o => (o.name, (o.expr.freeRefs.flatMap fun p => depsOf tbl p.1).eraseDups)
+    | 0 => sub.inWires.map (·.portName)
+    | _ + 1 =>
+      match childCache.get? sub.moduleName with
+      | none => sub.inWires.map (·.portName)
+      | some sm => sm.getD outPort []
+  -- node := (name, deduplicated referenced signal names)
+  let mut nodes : Array (String × Array String) := #[]
+  for w in m.wires do
+    nodes := nodes.push (w.name, (w.expr.freeRefs.map (·.1)).eraseDups.toArray)
+  for mem in m.mems do
+    if mem.kind == .combLUT then
+      nodes := nodes.push (mem.name ++ "_rdata", (mem.rAddr.freeRefs.map (·.1)).eraseDups.toArray)
+      for rp in mem.extraReads do
+        nodes := nodes.push (s!"{mem.name}_{rp.suffix}_rdata", (rp.rAddr.freeRefs.map (·.1)).eraseDups.toArray)
+  for sub in m.submods do
+    for op in sub.outPorts do
+      let ports := childSupport sub op.name
+      let refs := (sub.inWires.filter fun iw => ports.contains iw.portName).flatMap fun iw =>
+        iw.expr.freeRefs.map (·.1)
+      nodes := nodes.push (sub.instName ++ "_" ++ op.name, refs.eraseDups.toArray)
+  let mut inputSet : Std.HashSet String := {}
+  for p in m.inputs do inputSet := inputSet.insert p.name
+  let mut tbl : Std.HashMap String (Std.HashSet String) := {}
+  for _ in [0 : nodes.size + 1] do
+    let mut changed := false
+    for (nm, refs) in nodes do
+      let prev := tbl.getD nm {}
+      let mut cur := prev
+      for r in refs do
+        if inputSet.contains r then
+          cur := cur.insert r
+        else if let some ds := tbl.get? r then
+          for d in ds do cur := cur.insert d
+      if cur.size != prev.size then
+        tbl := tbl.insert nm cur
+        changed := true
+    if !changed then break
+  let mut res : List (String × List String) := []
+  for o in m.outputs do
+    let mut acc : Std.HashSet String := {}
+    for (r, _) in o.expr.freeRefs do
+      if inputSet.contains r then
+        acc := acc.insert r
+      else if let some ds := tbl.get? r then
+        for d in ds do acc := acc.insert d
+    res := (o.name, acc.toList) :: res
+  return res.reverse
 
 /-- Per-port combinational dependency nodes `(<inst>_<out>, referenced parent signals)` of the
     submodule instances of `m` (an output only depends on the inputs in its child's support). -/
 def subOutputDeps (m : HModule) (lookupMod : String → Option HModule) (fuel : Nat) :
-    List (String × List String) :=
-  m.submods.flatMap fun sub =>
-    let sup : String → List String :=
-      match fuel with
-      | 0 => fun _ => sub.inWires.map (·.portName)
-      | fuel' + 1 =>
-        match lookupMod sub.moduleName with
-        | none => fun _ => sub.inWires.map (·.portName)
-        | some cm =>
-          let tbl := combOutputSupport fuel' lookupMod cm
-          fun o => ((tbl.find? (·.1 == o)).map (·.2)).getD []
-    sub.outPorts.map fun op =>
-      let ports := sup op.name
-      (sub.instName ++ "_" ++ op.name,
-        (sub.inWires.filter fun iw => ports.contains iw.portName).flatMap fun iw => iw.expr.freeRefs.map (·.1))
+    List (String × List String) := Id.run do
+  let mut childCache : Std.HashMap String (Std.HashMap String (List String)) := {}
+  if let fuel' + 1 := fuel then
+    for sub in m.submods do
+      if !childCache.contains sub.moduleName then
+        if let some cm := lookupMod sub.moduleName then
+          let sup := combOutputSupport fuel' lookupMod cm
+          let mut sm : Std.HashMap String (List String) := {}
+          for (o, ps) in sup do sm := sm.insert o ps
+          childCache := childCache.insert sub.moduleName sm
+  let mut out : List (String × List String) := []
+  for sub in m.submods do
+    for op in sub.outPorts do
+      let ports : List String :=
+        match fuel with
+        | 0 => sub.inWires.map SubInputWire.portName
+        | _ + 1 =>
+          match childCache.get? sub.moduleName with
+          | none => sub.inWires.map SubInputWire.portName
+          | some sm => sm.getD op.name []
+      let refs := (sub.inWires.filter fun iw => ports.contains iw.portName).flatMap fun iw =>
+        iw.expr.freeRefs.map (·.1)
+      out := (sub.instName ++ "_" ++ op.name, refs) :: out
+  return out.reverse
 
 /-- Boolean topological-order check on a wire list: no wire reads its own name or the name of any
     later wire. Proved equivalent to `DCE.TopSorted` (`DCE.topSortedB_iff`); `checkModule` runs it
@@ -259,9 +300,10 @@ private def checkWireAcyclic (m : HModule) (lookupMod : String → Option HModul
   let rawNodes : List (String × List String) :=
     (m.wires.map fun w => (w.name, w.expr.freeRefs.map (·.1))) ++ combMemDeps ++
       subOutputDeps m lookupMod fuel
-  let nodeNames := rawNodes.map (·.1)
-  let allNodes := rawNodes.map fun (nm, deps) => (nm, deps.filter nodeNames.contains)
-  let rec peel (fuel : Nat) (resolved : List String) (remaining : List (String × List String)) : Except String Unit :=
+  let nodeSet : Std.HashSet String :=
+    rawNodes.foldl (fun s (nm, _) => s.insert nm) {}
+  let allNodes := rawNodes.map fun (nm, deps) => (nm, (deps.filter nodeSet.contains).eraseDups)
+  let rec peel (fuel : Nat) (resolved : Std.HashSet String) (remaining : List (String × List String)) : Except String Unit :=
     match fuel with
     | 0 =>
       if remaining.isEmpty then .ok ()
@@ -276,10 +318,10 @@ private def checkWireAcyclic (m : HModule) (lookupMod : String → Option HModul
           let cyc := String.intercalate ", " (remaining.map (·.1))
           .error s!"[{m.name}] Combinational cycle detected involving: {cyc}"
         else
-          let resolved' := resolved ++ ready.map (·.1)
+          let resolved' := ready.foldl (fun s (nm, _) => s.insert nm) resolved
           let remaining' := remaining.filter fun (nm, _) => !resolved'.contains nm
           peel fuel' resolved' remaining'
-  peel (allNodes.length + 1) [] allNodes
+  peel (allNodes.length + 1) {} allNodes
 
 private def isReadOnlyMem (mem : MemDecl) : Bool :=
   match mem.wEn.opt with

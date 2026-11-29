@@ -72,6 +72,13 @@ theorem bvShlSat_eq {w : Nat} (x : BitVec w) (n : Nat) : bvShlSat x n = x <<< n 
     obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hle
     rw [Nat.pow_add, Nat.mul_comm (2 ^ w) (2 ^ k), ← Nat.mul_assoc, Nat.mul_mod_left]
 
+/-- Kernel-definitional left shift (`x <<< n`), compiled to `bvShlSat` via `@[csimp]` so
+    downstream `rfl` proofs keep working AND huge runtime shifts execute in O(1). -/
+def bvShlExact {w : Nat} (x : BitVec w) (n : Nat) : BitVec w := x <<< n
+
+@[csimp] theorem bvShlExact_eq_bvShlSat : @bvShlExact = @bvShlSat := by
+  funext w x n; exact (bvShlSat_eq x n).symm
+
 /-- Strongly-typed combinational hardware expression GADT. -/
 inductive HExpr : HType → Type where
   | litBit  (b : Bool) : HExpr .bit
@@ -127,7 +134,7 @@ def eval (env : HEnv) : {t : HType} → HExpr t → t.denote
   | _, .bvOr  a b      => (a.eval env) ||| (b.eval env)
   | _, .bvXor a b      => (a.eval env) ^^^ (b.eval env)
   | _, .bvNot a        => ~~~(a.eval env)
-  | _, .bvShl a sh     => bvShlSat (a.eval env) (sh.eval env).toNat
+  | _, .bvShl a sh     => bvShlExact (a.eval env) (sh.eval env).toNat
   | _, .bvShr a sh     => (a.eval env) >>> (sh.eval env).toNat
   | _, .bvAshr a sh    => BitVec.sshiftRight (a.eval env) (sh.eval env).toNat
   | _, .bvEq  a b      => (a.eval env) == (b.eval env)
