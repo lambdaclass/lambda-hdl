@@ -1,8 +1,8 @@
-.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys pnr ai_loop bitstream clean
+.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys pnr ai_loop bitstream difftest clean
 
 DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop SkidBuffer32 RRArbiter4 Sync2R1W256 ByteMaskBRAM256 LookupROM64 CombMACChain_ElasticPipe2 UARTTx SPIMaster DirectMappedCache16
 
-all: build gen firtool cppsim verilator bmc lec arcilator audit
+all: build gen firtool cppsim verilator bmc lec arcilator audit difftest
 
 build:
 	lake build
@@ -170,6 +170,15 @@ bitstream: gen
 	@test -s gen/ULX3SDemoSoC.bit
 	@ls -lh gen/ULX3SDemoSoC.bit
 	@echo "=== BITSTREAM PASS: Flashable ULX3S ECP5-85F bitstream emitted at gen/ULX3SDemoSoC.bit ==="
+
+# Translation validation: every emitter (direct SV, FIRRTL->firtool SV, CppSim, SMT2) vs. the Lean
+# `stepModule` semantics on shipped + directed + DIFFTEST_N seeded random designs.
+# Known failures live in scripts/difftest_xfail.txt (new failures AND unexpected passes fail).
+DIFFTEST_N ?= 40
+DIFFTEST_SEED ?= 1
+difftest: build
+	lake build lambda-hdl-difftest
+	DIFFTEST_N=$(DIFFTEST_N) DIFFTEST_SEED=$(DIFFTEST_SEED) python3 -I scripts/difftest.py
 
 clean:
 	rm -rf gen sim/obj_*

@@ -1,0 +1,83 @@
+# Known failures for `make difftest`:  <case> <backend> <categories>
+# Regenerate with `python3 -I scripts/difftest.py --xfail /dev/null --write-xfail FILE`, review
+# the diff, and only ever *shrink* this list as emitter fixes land (an entry that now passes is
+# reported as XPASS and fails the target until it is removed).
+#
+# Bug legend (each has a directed single-construct case dir_*):
+#   dir_DirVecIdxMod    [known] Verilog non-pow2 dynamic index `((a+b) % n)` evaluated at 32 bits
+#   dir_DirNarrowIdx    [known] FIRRTL narrow non-pow2 index: bits(rem(i,..)) high >= width  (+ SV WIDTH lint)
+#   dir_DirAssertLowRst [known] FIRRTL assert enable ignores active-low reset (fires in reset / never after)
+#   dir_DirRamInit      [known] FIRRTL drops writable-RAM initData
+#                       [NEW]   Verilog+FIRRTL: syncBRAM read latch not reset (cycle 0 = mem[addr@reset], Lean 0)
+#   dir_DirLutInit      [known] FIRRTL drops writable combLUT initData
+#   dir_DirZeroCat      [known] bv 0 concat emitted as 1 bit (SV, FIRRTL, SMT2)
+#   dir_DirW1Ext        [known] Verilog 1-bit slice/sext temps (`logic t; t[0:0]`)
+#   dir_DirCombChain    [known] stepModule: combLUT address from stale first-pass wires
+#                       [NEW]   CppSim reproduces a (different) stale value; SMT2 `unknown constant`
+#   dir_DirStrb8        [NEW]   Verilog: 1-bit byte-strobe temp for dataWidth=8 indexed `[0]`
+#   dir_DirHugeShr      [NEW]   FIRRTL: dshr by constant >= 2^31 rejected by firtool (not saturated)
+#   dir_DirLut          [NEW]   CppSim: unused `_raddr_/_ren_` locals for combLUT (-Werror)
+#                       [NEW]   Verilog: dynamic pow2 index narrower/wider than clog2 n (WIDTH lint)
+# Random cases list the enabled Profile features (LambdaHDL/DiffTest/Gen.lean); clean-profile
+# cases may only carry the CppSim combLUT warning.
+dir_DirVecIdxMod sv mismatch  # first mismatch at cycle 3 (9 mismatching signal-cycles in total):
+dir_DirNarrowIdx sv lint  # verilator -Wall: 1 fatal warnings, e.g.:
+dir_DirNarrowIdx firtool firtool  # firtool rejected the FIRRTL:
+dir_DirAssertLowRst firtool assert  # missing assertion failure: Lean says DirAssertLowRst.cnt_small fails at cycle 5, backend ran all 24 cycles
+dir_DirRamInit sv mismatch  # first mismatch at cycle 0 (1 mismatching signal-cycles in total):
+dir_DirRamInit firtool mismatch  # first mismatch at cycle 1 (5 mismatching signal-cycles in total):
+dir_DirLutInit firtool mismatch  # first mismatch at cycle 0 (7 mismatching signal-cycles in total):
+dir_DirLutInit cppsim warning  # -Wall -Wextra -Werror failed:
+dir_DirZeroCat sv lint,mismatch  # verilator -Wall: 1 fatal warnings, e.g.:
+dir_DirZeroCat firtool mismatch  # first mismatch at cycle 0 (22 mismatching signal-cycles in total):
+dir_DirZeroCat smt2 z3-error  # z3 rejected the SMT2:
+dir_DirW1Ext sv compile,lint  # verilator -Wall: 3 fatal warnings, e.g.:
+dir_DirCombChain sv mismatch  # first mismatch at cycle 0 (19 mismatching signal-cycles in total):
+dir_DirCombChain firtool mismatch  # first mismatch at cycle 0 (19 mismatching signal-cycles in total):
+dir_DirCombChain cppsim mismatch,warning  # -Wall -Wextra -Werror failed:
+dir_DirCombChain smt2 z3-error  # z3 rejected the SMT2:
+dir_DirStrb8 sv compile,lint  # verilator -Wall: 2 fatal warnings, e.g.:
+dir_DirHugeShr firtool firtool  # firtool rejected the FIRRTL:
+dir_DirLut cppsim warning  # -Wall -Wextra -Werror failed:
+rand_1_1 sv lint  # features: zero_width_cat,nonpow2_dyn_index,byte_strobe_dw8
+rand_1_4 sv compile,lint  # features: zero_width_cat,w1_slice_sext,writable_ram_initdata,byte_strobe_dw8
+rand_1_4 cppsim warning  # features: zero_width_cat,w1_slice_sext,writable_ram_initdata,byte_strobe_dw8
+rand_1_5 firtool mismatch  # features: zero_width_cat,narrow_dyn_index,assert_active_low_reset,writable_ram_initdata,comblut_chain,byte_strobe_dw8
+rand_1_5 cppsim warning  # features: zero_width_cat,narrow_dyn_index,assert_active_low_reset,writable_ram_initdata,comblut_chain,byte_strobe_dw8
+rand_1_5 smt2 z3-error  # features: zero_width_cat,narrow_dyn_index,assert_active_low_reset,writable_ram_initdata,comblut_chain,byte_strobe_dw8
+rand_1_7 sv lint,mismatch  # features: nonpow2_dyn_index,narrow_dyn_index,writable_ram_initdata
+rand_1_7 firtool firtool  # features: nonpow2_dyn_index,narrow_dyn_index,writable_ram_initdata
+rand_1_9 cppsim warning  # features: none (clean profile)
+rand_1_10 sv compile,lint  # features: w1_slice_sext,writable_ram_initdata,huge_shift_amount,byte_strobe_dw8
+rand_1_10 cppsim warning  # features: w1_slice_sext,writable_ram_initdata,huge_shift_amount,byte_strobe_dw8
+rand_1_11 sv compile,lint  # features: w1_slice_sext,narrow_dyn_index,assert_active_low_reset,comblut_chain
+rand_1_11 cppsim warning  # features: w1_slice_sext,narrow_dyn_index,assert_active_low_reset,comblut_chain
+rand_1_12 cppsim warning  # features: none (clean profile)
+rand_1_13 sv compile,lint  # features: zero_width_cat,w1_slice_sext,narrow_dyn_index,writable_ram_initdata,huge_shift_amount,byte_strobe_dw8
+rand_1_15 cppsim warning  # features: none (clean profile)
+rand_1_16 sv compile,lint  # features: w1_slice_sext,assert_active_low_reset,writable_ram_initdata,comblut_chain,huge_shift_amount
+rand_1_16 firtool mismatch  # features: w1_slice_sext,assert_active_low_reset,writable_ram_initdata,comblut_chain,huge_shift_amount
+rand_1_16 cppsim warning  # features: w1_slice_sext,assert_active_low_reset,writable_ram_initdata,comblut_chain,huge_shift_amount
+rand_1_18 cppsim warning  # features: none (clean profile)
+rand_1_19 sv lint  # features: zero_width_cat,nonpow2_dyn_index,narrow_dyn_index,writable_ram_initdata
+rand_1_19 firtool firtool  # features: zero_width_cat,nonpow2_dyn_index,narrow_dyn_index,writable_ram_initdata
+rand_1_22 sv lint,mismatch  # features: zero_width_cat,nonpow2_dyn_index,assert_active_low_reset,comblut_chain,huge_shift_amount,byte_strobe_dw8
+rand_1_22 firtool assert  # features: zero_width_cat,nonpow2_dyn_index,assert_active_low_reset,comblut_chain,huge_shift_amount,byte_strobe_dw8
+rand_1_22 cppsim warning  # features: zero_width_cat,nonpow2_dyn_index,assert_active_low_reset,comblut_chain,huge_shift_amount,byte_strobe_dw8
+rand_1_22 smt2 z3-error  # features: zero_width_cat,nonpow2_dyn_index,assert_active_low_reset,comblut_chain,huge_shift_amount,byte_strobe_dw8
+rand_1_23 cppsim warning  # features: narrow_dyn_index,byte_strobe_dw8
+rand_1_25 sv compile,lint  # features: w1_slice_sext,comblut_chain,huge_shift_amount
+rand_1_25 cppsim warning  # features: w1_slice_sext,comblut_chain,huge_shift_amount
+rand_1_25 smt2 z3-error  # features: w1_slice_sext,comblut_chain,huge_shift_amount
+rand_1_26 sv compile,lint  # features: zero_width_cat,byte_strobe_dw8
+rand_1_28 cppsim warning  # features: nonpow2_dyn_index,comblut_chain,huge_shift_amount,byte_strobe_dw8
+rand_1_29 sv mismatch  # features: nonpow2_dyn_index,comblut_chain,byte_strobe_dw8
+rand_1_29 firtool mismatch  # features: nonpow2_dyn_index,comblut_chain,byte_strobe_dw8
+rand_1_29 cppsim mismatch,warning  # features: nonpow2_dyn_index,comblut_chain,byte_strobe_dw8
+rand_1_29 smt2 z3-error  # features: nonpow2_dyn_index,comblut_chain,byte_strobe_dw8
+rand_1_31 sv lint  # features: zero_width_cat,nonpow2_dyn_index
+rand_1_31 cppsim warning  # features: zero_width_cat,nonpow2_dyn_index
+rand_1_31 smt2 z3-error  # features: zero_width_cat,nonpow2_dyn_index
+rand_1_33 cppsim warning  # features: none (clean profile)
+rand_1_34 cppsim warning  # features: w1_slice_sext,nonpow2_dyn_index,writable_ram_initdata,byte_strobe_dw8
+rand_1_35 cppsim warning  # features: zero_width_cat,huge_shift_amount
