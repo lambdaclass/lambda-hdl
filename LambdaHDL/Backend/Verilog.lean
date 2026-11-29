@@ -369,10 +369,10 @@ def emitModule (m : HModule) : String :=
         if let some strbExpr := mem.wStrb then
           let sStr ← emitExpr strbExpr.opt
           strbTmp ← freshName s!"{mem.name}_ws"
-          emitDecl (svVarDecl strbTmp (.bv nBytes))
+          emitDecl (svTmpDecl strbTmp nBytes)
           emitAssign s!"  assign {strbTmp} = {sStr};"
           wdTmp ← freshName s!"{mem.name}_wd"
-          emitDecl (svVarDecl wdTmp (.bv dw))
+          emitDecl (svTmpDecl wdTmp dw)
           emitAssign s!"  assign {wdTmp} = {wDataStr};"
       match mem.kind with
       | .syncBRAM =>
@@ -405,23 +405,26 @@ def emitModule (m : HModule) : String :=
           else
             memLines := memLines.push s!"      {mem.name}[{wAddrStr}] <= {wDataStr};"
           memLines := memLines.push "    end"
+          -- Registered read outputs are cleared by reset (Lean/CppSim/SMT2: latch starts at 0)
+          memLines := memLines.push s!"    if ({resetCond dom}) begin"
+          memLines := memLines.push s!"      {mem.name}_rdata <= {dw}'d0;"
+          for rp in mem.extraReads do
+            memLines := memLines.push s!"      {mem.name}_{rp.suffix}_rdata <= {dw}'d0;"
+          memLines := memLines.push "    end else begin"
           match mem.rEn.opt with
           | .litBit true =>
-            memLines := memLines.push s!"    {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
-          | _ =>
-            memLines := memLines.push s!"    if ({rEnStr}) begin"
             memLines := memLines.push s!"      {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
-            memLines := memLines.push "    end"
+          | _ =>
+            memLines := memLines.push s!"      if ({rEnStr}) {mem.name}_rdata <= {mem.name}[{rAddrStr}];"
           for rp in mem.extraReads do
             let rpAddr ← emitExpr rp.rAddr.opt
             match rp.rEn.opt with
             | .litBit true =>
-              memLines := memLines.push s!"    {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
+              memLines := memLines.push s!"      {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
             | _ =>
               let rpEn ← emitExpr rp.rEn.opt
-              memLines := memLines.push s!"    if ({rpEn}) begin"
-              memLines := memLines.push s!"      {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
-              memLines := memLines.push "    end"
+              memLines := memLines.push s!"      if ({rpEn}) {mem.name}_{rp.suffix}_rdata <= {mem.name}[{rpAddr}];"
+          memLines := memLines.push "    end"
         memLines := memLines.push "  end"
       | .combLUT =>
         if !romOnly then

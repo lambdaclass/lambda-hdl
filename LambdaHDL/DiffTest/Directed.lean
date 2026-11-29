@@ -40,17 +40,17 @@ def dirAssertLowRst : HModule :=
     outputs := [{ name := "y", ty := .bv 4, expr := bv 4 "cnt" }]
     asserts := [{ name := "cnt_small", cond := .bvUlt (bv 4 "cnt") (.litBV 5#4), msg := "cnt < 5" }] }
 
-/-- Writable `syncBRAM` with `initData` (FIRRTL drops it; Verilog does not reset the read
-    latch, so cycle 0 shows `mem[rAddr during reset]` instead of 0). -/
+/-- Writable `syncBRAM` WITHOUT `initData` (writable-RAM `initData` is now rejected by `Check`;
+    see `rejected`): the registered read latch must be cleared by reset, so cycle 0 reads 0. -/
 def dirRamInit : HModule :=
   { name := "DirRamInit"
     inputs := [{ name := "ra", ty := .bv 2 }, { name := "we", ty := .bit }, { name := "wa", ty := .bv 2 },
                { name := "wd", ty := .bv 8 }]
     mems := [{ name := "m", kind := .syncBRAM, addrWidth := 2, dataWidth := 8, rAddr := bv 2 "ra",
-               wEn := bit "we", wAddr := bv 2 "wa", wData := bv 8 "wd", initData := #[0x11, 0x22, 0x33, 0x44] }]
+               wEn := bit "we", wAddr := bv 2 "wa", wData := bv 8 "wd" }]
     outputs := [{ name := "rd", ty := .bv 8, expr := bv 8 "m_rdata" }] }
 
-/-- Writable `combLUT` with `initData` (FIRRTL drops it). -/
+/-- Writable `combLUT` with `initData` (FIRRTL drops it) — now rejected by `Check`. -/
 def dirLutInit : HModule :=
   { name := "DirLutInit"
     inputs := [{ name := "ra", ty := .bv 2 }, { name := "we", ty := .bit }, { name := "wa", ty := .bv 2 },
@@ -112,8 +112,19 @@ def dirLut : HModule :=
                wEn := bit "we", wAddr := bv 2 "wa", wData := bv 8 "wd" }]
     outputs := [{ name := "rd", ty := .bv 8, expr := bv 8 "m_rdata" }] }
 
+/-- Writable `syncBRAM` with `initData` — rejected by `Check` (FIRRTL cannot express it). -/
+def dirRamInitData : HModule :=
+  { dirRamInit with
+    name := "DirRamInitData"
+    mems := dirRamInit.mems.map (fun (md : MemDecl) => { md with initData := #[0x11, 0x22, 0x33, 0x44] }) }
+
 def cases : List HDesign :=
-  [dirVecIdxMod, dirNarrowIdx, dirAssertLowRst, dirRamInit, dirLutInit, dirZeroCat, dirW1Ext,
+  [dirVecIdxMod, dirNarrowIdx, dirAssertLowRst, dirRamInit, dirW1Ext,
    dirCombChain, dirStrb8, dirHugeShr, dirLut].map fun m => { top := m.name, modules := [m] }
+
+/-- Directed designs that `Check.checkDesign` MUST reject (constructs no backend can emit
+    portably); `lambda-hdl-difftest` fails if any of them is accepted. -/
+def rejected : List HDesign :=
+  [dirLutInit, dirRamInitData, dirZeroCat].map fun m => { top := m.name, modules := [m] }
 
 end LambdaHDL.DiffTest.Directed

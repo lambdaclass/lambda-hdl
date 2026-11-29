@@ -110,12 +110,20 @@ private partial def emitExpr (indent : String) : {t : HType} → HExpr t → Emi
     let shLow := if sw <= shBits then ssh else s!"bits({ssh}, {shBits - 1}, 0)"
     let shifted := s!"bits(dshl({sa}, {shLow}), {w' - 1}, 0)"
     return s!"mux(geq({ssh}, UInt<{max sw (clog2 (w' + 1))}>({w'})), UInt<{w'}>(0), {shifted})"
-  | _, .bvShr a sh => do
+  | _, .bvShr (w := w) (sw := sw) a sh => do
+    -- Saturate like `bvShl`: firtool rejects constant shift amounts >= 2^31
     let sa ← emitExpr indent a; let ssh ← emitExpr indent sh
-    return s!"dshr({sa}, {ssh})"
-  | _, .bvAshr a sh => do
+    let w' := max w 1
+    let shBits := min (max sw 1) (clog2 (w' + 1))
+    let shLow := if sw <= shBits then ssh else s!"bits({ssh}, {shBits - 1}, 0)"
+    return s!"mux(geq({ssh}, UInt<{max sw (clog2 (w' + 1))}>({w'})), UInt<{w'}>(0), dshr({sa}, {shLow}))"
+  | _, .bvAshr (w := w) (sw := sw) a sh => do
     let sa ← emitExpr indent a; let ssh ← emitExpr indent sh
-    return s!"asUInt(dshr(asSInt({sa}), {ssh}))"
+    let w' := max w 1
+    let shBits := min (max sw 1) (clog2 (w' + 1))
+    let shLow := if sw <= shBits then ssh else s!"bits({ssh}, {shBits - 1}, 0)"
+    let fill := s!"asUInt(dshr(asSInt({sa}), UInt<{clog2 (w' + 1)}>({w' - 1})))"
+    return s!"mux(geq({ssh}, UInt<{max sw (clog2 (w' + 1))}>({w'})), {fill}, asUInt(dshr(asSInt({sa}), {shLow})))"
   | _, .bvEq a b => do
     let sa ← emitExpr indent a; let sb ← emitExpr indent b
     return s!"eq({sa}, {sb})"
@@ -257,7 +265,7 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
         emitStmt s!"    wire {mem.name}_rdata : UInt<{dw}>"
         match mem.kind with
         | .syncBRAM =>
-          emitStmt s!"    reg {mem.name}_rdata_r : UInt<{dw}>, {dom.clkName}"
+          emitStmt s!"    regreset {mem.name}_rdata_r : UInt<{dw}>, {dom.clkName}, {rstExpr}, UInt<{dw}>(0)"
           emitStmt s!"    connect {mem.name}_rdata, {mem.name}_rdata_r"
         | .combLUT =>
           emitStmt s!"    connect {mem.name}_rdata, {rDataExpr}"
@@ -267,7 +275,7 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
           emitStmt s!"    wire {mem.name}_{rp.suffix}_rdata : UInt<{dw}>"
           match mem.kind with
           | .syncBRAM =>
-            emitStmt s!"    reg {mem.name}_{rp.suffix}_rdata_r : UInt<{dw}>, {dom.clkName}"
+            emitStmt s!"    regreset {mem.name}_{rp.suffix}_rdata_r : UInt<{dw}>, {dom.clkName}, {rstExpr}, UInt<{dw}>(0)"
             emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {mem.name}_{rp.suffix}_rdata_r"
           | .combLUT =>
             emitStmt s!"    connect {mem.name}_{rp.suffix}_rdata, {rpExpr}"
