@@ -2,6 +2,8 @@ import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
 import LambdaHDL.Core.DAG
+import LambdaHDL.Core.Check
+import LambdaHDL.Proofs.StepCongr
 
 /-!
 # Verified Dead-Code Elimination Pass (`LambdaHDL.Core.DCE`)
@@ -276,358 +278,104 @@ theorem evalWires_idempotent (env : HEnv) (ws : List WireDecl) (hTS : TopSorted 
   evalWires_lookup_idem_helper ws hTS (evalWires env ws) env
     (fun ty nm' hOut => evalWires_lookup_outside env ws ty nm' hOut) t nm
 
-private def loadCombMems (st : ModState) (targetE : HEnv) (mems : List MemDecl) : HEnv :=
-  mems.foldl (fun (env : HEnv) (mem : MemDecl) =>
-    match mem.kind with
-    | .combLUT =>
-      let cur := st.mems mem.name
-      let depth := 2 ^ mem.addrWidth
-      let ra := (mem.rAddr.eval env).toNat % depth
-      let e1 := env.setBV (mem.name ++ "_rdata") (BitVec.ofNat mem.dataWidth (cur.data ra))
-      mem.extraReads.foldl (fun (e : HEnv) (rp : MemReadPort mem.addrWidth) =>
-        let rpa := (rp.rAddr.eval env).toNat % depth
-        e.setBV s!"{mem.name}_{rp.suffix}_rdata" (BitVec.ofNat mem.dataWidth (cur.data rpa))) e1
-    | .syncBRAM => env) targetE
+/-! ## The Boolean checker decides `TopSorted` -/
 
-private def applyBVWrites (env : HEnv) (ws : List (Sigma fun (w : Nat) => String × BitVec w)) : HEnv :=
-  ws.foldl (fun e ⟨_, nm, v⟩ => e.setBV nm v) env
+/-- `Check.topSortedB` (run first by `Check.checkModule`) decides `TopSorted`. -/
+theorem topSortedB_iff : ∀ ws : List WireDecl, Check.topSortedB ws = true ↔ TopSorted ws
+  | [] => by simp [Check.topSortedB, TopSorted]
+  | w :: ws => by
+    simp only [Check.topSortedB, Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq,
+      TopSorted, topSortedB_iff ws]
+    constructor
+    · rintro ⟨h1, h2⟩
+      exact ⟨fun w' hw' ty hmem => h1 w' hw' (w'.name, ty) hmem rfl, h2⟩
+    · rintro ⟨h1, h2⟩
+      refine ⟨fun w' hw' p hp heq => h1 w' hw' p.2 ?_, h2⟩
+      rw [← heq]; exact hp
 
-private theorem applyBVWrites_lookup_eq (ws : List (Sigma fun (w : Nat) => String × BitVec w))
-    (t : HType) (nm : String) :
-    ∀ e1 e2, e1.lookup t nm = e2.lookup t nm →
-      (applyBVWrites e1 ws).lookup t nm = (applyBVWrites e2 ws).lookup t nm := by
-  induction ws with
-  | nil => intro e1 e2 h; exact h
-  | cons p rest ih =>
-    intro e1 e2 h; rcases p with ⟨w, k, v⟩
-    simp only [applyBVWrites, List.foldl_cons]
-    exact ih _ _ (lookup_setVal_eq_of_eq e1 e2 (t1 := .bv w) k nm v h)
+/-- **Checker acceptance implies `TopSorted`**: any module accepted by `Check.checkModule`
+    (for any child lookup and fuel; `Check.checkDesign` calls it on every module) has a
+    topologically sorted wire list, discharging the `TopSorted` hypothesis of
+    `stepModule_dce_eq` and `CSEModule.stepModule_cseModule_eq`. -/
+theorem checkModule_topSorted (m : HModule) (lookupMod : String → Option HModule) (fuel : Nat)
+    (h : Check.checkModule m lookupMod fuel = .ok ()) : TopSorted m.wires := by
+  cases hb : Check.topSortedB m.wires with
+  | true => exact (topSortedB_iff m.wires).mp hb
+  | false =>
+    simp only [Check.checkModule, hb, Bool.not_false, ite_true] at h
+    cases h
 
-private theorem loadCombMems_same_writes (st : ModState) (S : List String)
-    (mems : List MemDecl)
-    (hMemS : ∀ mem ∈ mems, (∀ p ∈ mem.rAddr.freeRefs, p.1 ∈ S) ∧
-                           (∀ rp ∈ mem.extraReads, ∀ p ∈ rp.rAddr.freeRefs, p.1 ∈ S)) :
-    ∀ e1 e2, EnvAgreeOn S e1 e2 →
-      ∃ ws : List (Sigma fun (w : Nat) => String × BitVec w),
-        loadCombMems st e1 mems = applyBVWrites e1 ws ∧
-        loadCombMems st e2 mems = applyBVWrites e2 ws := by
-  induction mems with
-  | nil =>
-    intro e1 e2 _
-    exact ⟨[], rfl, rfl⟩
-  | cons mem rest ih =>
-    intro e1 e2 hAgr
-    simp only [loadCombMems, List.foldl_cons]
-    have ⟨hRa, hEx⟩ := hMemS mem List.mem_cons_self
-    cases mem.kind with
-    | syncBRAM =>
-      exact ih (fun x hx => hMemS x (List.mem_cons_of_mem mem hx)) e1 e2 hAgr
-    | combLUT =>
-      dsimp only
-      rw [eval_eq_of_envAgreeOn mem.rAddr S e1 e2 hRa hAgr]
-      let v0 : BitVec mem.dataWidth :=
-        BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((mem.rAddr.eval e2).toNat % 2 ^ mem.addrWidth))
-      let w0 : Sigma (fun (w : Nat) => String × BitVec w) := ⟨mem.dataWidth, mem.name ++ "_rdata", v0⟩
-      let extraW : List (Sigma fun (w : Nat) => String × BitVec w) :=
-        mem.extraReads.map fun rp =>
-          ⟨mem.dataWidth, s!"{mem.name}_{rp.suffix}_rdata",
-            BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((rp.rAddr.eval e2).toNat % 2 ^ mem.addrWidth))⟩
-      have hStep : ∀ (rps : List (MemReadPort mem.addrWidth)) (a1 a2 : HEnv),
-          (∀ rp ∈ rps, ∀ p ∈ rp.rAddr.freeRefs, p.1 ∈ S) →
-          (rps.foldl (fun (e : HEnv) (rp : MemReadPort mem.addrWidth) =>
-            e.setBV s!"{mem.name}_{rp.suffix}_rdata"
-              (BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((rp.rAddr.eval e1).toNat % 2 ^ mem.addrWidth)))) a1) =
-          applyBVWrites a1 (rps.map fun rp =>
-            ⟨mem.dataWidth, s!"{mem.name}_{rp.suffix}_rdata",
-              BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((rp.rAddr.eval e2).toNat % 2 ^ mem.addrWidth))⟩) ∧
-          (rps.foldl (fun (e : HEnv) (rp : MemReadPort mem.addrWidth) =>
-            e.setBV s!"{mem.name}_{rp.suffix}_rdata"
-              (BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((rp.rAddr.eval e2).toNat % 2 ^ mem.addrWidth)))) a2) =
-          applyBVWrites a2 (rps.map fun rp =>
-            ⟨mem.dataWidth, s!"{mem.name}_{rp.suffix}_rdata",
-              BitVec.ofNat mem.dataWidth ((st.mems mem.name).data ((rp.rAddr.eval e2).toNat % 2 ^ mem.addrWidth))⟩) := by
-        intro rps
-        induction rps with
-        | nil => intro a1 a2 _; exact ⟨rfl, rfl⟩
-        | cons rp rps' ihrp =>
-          intro a1 a2 hrps
-          simp only [List.foldl_cons, List.map_cons, applyBVWrites]
-          rw [eval_eq_of_envAgreeOn rp.rAddr S e1 e2 (hrps rp List.mem_cons_self) hAgr]
-          exact ihrp _ _ (fun x hx => hrps x (List.mem_cons_of_mem rp hx))
-      have ⟨hL, hR⟩ := hStep mem.extraReads (e1.setBV (mem.name ++ "_rdata") v0) (e2.setBV (mem.name ++ "_rdata") v0) hEx
-      have hAgrNext : EnvAgreeOn S (applyBVWrites e1 (w0 :: extraW)) (applyBVWrites e2 (w0 :: extraW)) := by
-        intro ty nm hnm
-        exact applyBVWrites_lookup_eq (w0 :: extraW) ty nm e1 e2 (hAgr ty nm hnm)
-      obtain ⟨wsRest, hw1, hw2⟩ := ih (fun x hx => hMemS x (List.mem_cons_of_mem mem hx)) _ _ hAgrNext
-      refine ⟨(w0 :: extraW) ++ wsRest, ?_, ?_⟩
-      · rw [hL]; change loadCombMems st (applyBVWrites e1 (w0 :: extraW)) rest = _
-        rw [hw1]; unfold applyBVWrites; rw [List.foldl_append]
-      · rw [hR]; change loadCombMems st (applyBVWrites e2 (w0 :: extraW)) rest = _
-        rw [hw2]; unfold applyBVWrites; rw [List.foldl_append]
+/-! ## Whole-module DCE (submodules and memories included) -/
 
+open LambdaHDL.StepCongr in
 /-- **Whole-Module Dead-Code Elimination Preservation (`stepModule_dce_eq`)**:
-    For ANY topologically-sorted module with arbitrary `syncBRAM` / `combLUT` / `2R1W` / `wStrb` / `ROM`
-    memories (`m.submods = []`, `TopSorted m.wires`), applying `dceModule m` produces the
-    **EXACT SAME `(nextState, outEnv)`** — including all next registers AND all next memory arrays/latches! -/
+    For any module whose wire list is topologically sorted (`TopSorted m.wires`, implied by
+    `Check.checkModule` acceptance via `checkModule_topSorted`), `dceModule m` produces exactly
+    the same `(nextState, outEnv)` under `stepModule` — next registers, next memory contents and
+    read latches, next child-submodule states, and outputs — for any fuel, child lookup, state and
+    inputs. Submodules and `syncBRAM`/`combLUT` memories are allowed. -/
 theorem stepModule_dce_eq (fuel : Nat) (lookupMod : String → Option HModule)
-    (m : HModule) (st : ModState) (inEnv : HEnv)
-    (hNoSubs : m.submods = []) (hTS : TopSorted m.wires) :
+    (m : HModule) (st : ModState) (inEnv : HEnv) (hTS : TopSorted m.wires) :
     LambdaHDL.stepModule fuel lookupMod (dceModule m) st inEnv =
       LambdaHDL.stepModule fuel lookupMod m st inEnv := by
-  have hP : LambdaHDL.combPortCount (dceModule m) = LambdaHDL.combPortCount m := rfl
-  unfold LambdaHDL.stepModule
-  rw [hP]
-  unfold dceModule
-  simp only [hNoSubs, List.foldl_nil]
-  let env0 := m.inputs.foldl (fun (env : HEnv) p => env.setVal (t := p.ty) p.name (inEnv.lookup p.ty p.name)) st.regs
-  let env1 := m.mems.foldl (fun (env : HEnv) (mem : MemDecl) =>
-    match mem.kind with
-    | .syncBRAM =>
-      let cur := st.mems mem.name
-      let e1 := env.setBV (mem.name ++ "_rdata") (BitVec.ofNat mem.dataWidth cur.syncLatch)
-      mem.extraReads.foldl (fun (e : HEnv) (rp : MemReadPort mem.addrWidth) =>
-        e.setBV s!"{mem.name}_{rp.suffix}_rdata"
-          (BitVec.ofNat mem.dataWidth (getExtraLatch cur rp.suffix))) e1
-    | .combLUT => env) env0
-  let dceW := dceWires (moduleLiveRoots m) m.wires
-  have hTSdce : TopSorted dceW := topSorted_of_sublist (dceWires_sublist (moduleLiveRoots m) m.wires) hTS
-  have hMemAllSub : ∀ mem ∈ m.mems,
-      (∀ p ∈ mem.rAddr.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
-      (∀ p ∈ mem.rEn.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
-      (∀ p ∈ mem.wEn.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
-      (∀ p ∈ mem.wAddr.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
-      (∀ p ∈ mem.wData.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
-      (∀ rp ∈ mem.extraReads, (∀ p ∈ rp.rAddr.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
-                              (∀ p ∈ rp.rEn.freeRefs, p.1 ∈ moduleLiveRoots m)) ∧
-      (∀ s, mem.wStrb = some s → ∀ p ∈ s.freeRefs, p.1 ∈ moduleLiveRoots m) := by
-    intro mem hmem
-    have hInMem : ∀ p, p ∈ (mem.rAddr.freeRefs ++ mem.rEn.freeRefs ++ mem.wEn.freeRefs ++
-        mem.wAddr.freeRefs ++ mem.wData.freeRefs ++
-        (mem.extraReads.flatMap fun rp => rp.rAddr.freeRefs ++ rp.rEn.freeRefs) ++
-        (match mem.wStrb with | some s => s.freeRefs | none => [])) →
-        p.1 ∈ moduleLiveRoots m := by
-      intro p hp
-      unfold moduleLiveRoots; rw [List.mem_eraseDups]
-      exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-        (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _
-          (List.mem_flatMap.mpr ⟨mem, hmem, List.mem_map.mpr ⟨p, hp, rfl⟩⟩))))))
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-        (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _ hp))))))
-    · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-        (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _ hp))))))
-    · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-        (List.mem_append_left _ (List.mem_append_right _ hp)))))
-    · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-        (List.mem_append_right _ hp))))
-    · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _ hp)))
-    · intro rp hrp
-      constructor
-      · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_right _
-          (List.mem_flatMap.mpr ⟨rp, hrp, List.mem_append_left _ hp⟩)))
-      · intro p hp; exact hInMem p (List.mem_append_left _ (List.mem_append_right _
-          (List.mem_flatMap.mpr ⟨rp, hrp, List.mem_append_right _ hp⟩)))
-    · intro s hs p hp
-      have hp' : p ∈ (match mem.wStrb with | some s => s.freeRefs | none => []) := by rw [hs]; exact hp
-      exact hInMem p (List.mem_append_right _ hp')
-  have hMemCombSub : ∀ mem ∈ m.mems,
-      (∀ p ∈ mem.rAddr.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
-      (∀ rp ∈ mem.extraReads, ∀ p ∈ rp.rAddr.freeRefs, p.1 ∈ moduleLiveRoots m) :=
-    fun mem hmem => ⟨(hMemAllSub mem hmem).1, fun rp hrp => ((hMemAllSub mem hmem).2.2.2.2.2.1 rp hrp).1⟩
-  -- Settling rounds: the DCE'd and original modules agree on every signal outside the wire names
-  let roundD : HEnv → HEnv := fun e => loadCombMems st (evalWires e dceW) m.mems
-  let roundO : HEnv → HEnv := fun e => loadCombMems st (evalWires e m.wires) m.mems
-  have hRoundOff : ∀ e1 e2 : HEnv,
-      (∀ t nm, (∀ w ∈ m.wires, ¬(w.name = nm ∧ w.ty = t)) → e1.lookup t nm = e2.lookup t nm) →
-      (∀ t nm, (∀ w ∈ m.wires, ¬(w.name = nm ∧ w.ty = t)) → (roundD e1).lookup t nm = (roundO e2).lookup t nm) := by
-    intro e1 e2 hOff
-    have hEq := evalWires_lookup_idem_helper m.wires hTS e1 e2 hOff
-    have hA : EnvAgreeOn (moduleLiveRoots m) (evalWires e1 dceW) (evalWires e2 m.wires) :=
-      fun ty nm hnm => (dceWires_sound e1 (moduleLiveRoots m) m.wires ty nm hnm).trans (hEq ty nm)
-    obtain ⟨ws, h1, h2⟩ := loadCombMems_same_writes st (moduleLiveRoots m) m.mems hMemCombSub _ _ hA
-    intro t nm hOut
-    show (loadCombMems st (evalWires e1 dceW) m.mems).lookup t nm =
-      (loadCombMems st (evalWires e2 m.wires) m.mems).lookup t nm
-    rw [h1, h2]
-    apply applyBVWrites_lookup_eq
-    rw [evalWires_lookup_outside e1 dceW t nm
-          (fun w hw => hOut w ((dceWires_sublist (moduleLiveRoots m) m.wires).subset hw)),
-        evalWires_lookup_outside e2 m.wires t nm hOut]
-    exact hOff t nm hOut
-  have hIter : ∀ n : Nat,
-      (∀ t nm, (∀ w ∈ m.wires, ¬(w.name = nm ∧ w.ty = t)) →
-        (Nat.repeat roundD n env1).lookup t nm = (Nat.repeat roundO n env1).lookup t nm) := by
-    intro n
-    induction n with
-    | zero => intro _ _ _; rfl
-    | succ n ih => exact hRoundOff _ _ ih
-  let env3Dce  := roundD (Nat.repeat roundD (LambdaHDL.combPortCount m) env1)
-  let env3Orig := roundO (Nat.repeat roundO (LambdaHDL.combPortCount m) env1)
-  have hOff3 := hRoundOff _ _ (hIter (LambdaHDL.combPortCount m))
-  have hAgree : EnvAgreeOn (moduleLiveRoots m) (evalWires env3Dce dceW) (evalWires env3Orig m.wires) :=
-    fun ty nm hnm => (dceWires_sound env3Dce (moduleLiveRoots m) m.wires ty nm hnm).trans
-      (evalWires_lookup_idem_helper m.wires hTS env3Dce env3Orig hOff3 ty nm)
-  let rDce := evalWires env3Dce dceW
-  let rOrig := evalWires env3Orig m.wires
-  have hMemEq :
-      (fun (memName : String) => match m.mems.find? (fun (mem : MemDecl) => mem.name == memName) with
-        | some mem =>
-          let cur := st.mems memName; let depth := 2 ^ mem.addrWidth
-          let rAddr := (mem.rAddr.eval rDce).toNat % depth
-          let rEn := mem.rEn.eval rDce; let wEn := mem.wEn.eval rDce
-          let wAddr := (mem.wAddr.eval rDce).toNat % depth
-          let wData := (mem.wData.eval rDce).toNat
-          let nextData := if wEn then match mem.wStrb with
-            | none => (fun a => if a == wAddr then wData else cur.data a)
-            | some strbExpr =>
-              let merged := applyByteMask (cur.data wAddr) wData (strbExpr.eval rDce).toNat (max (mem.dataWidth / 8) 1)
-              (fun a => if a == wAddr then merged else cur.data a)
-            else cur.data
-          let nextLatch := if rEn then cur.data rAddr else cur.syncLatch
-          let nextExtra := mem.extraReads.map fun (rp : MemReadPort mem.addrWidth) =>
-            (rp.suffix, if rp.rEn.eval rDce then cur.data ((rp.rAddr.eval rDce).toNat % depth) else getExtraLatch cur rp.suffix)
-          ({ data := nextData, syncLatch := nextLatch, extraLatches := nextExtra } : MemRuntime)
-        | none => st.mems memName) =
-      (fun (memName : String) => match m.mems.find? (fun (mem : MemDecl) => mem.name == memName) with
-        | some mem =>
-          let cur := st.mems memName; let depth := 2 ^ mem.addrWidth
-          let rAddr := (mem.rAddr.eval rOrig).toNat % depth
-          let rEn := mem.rEn.eval rOrig; let wEn := mem.wEn.eval rOrig
-          let wAddr := (mem.wAddr.eval rOrig).toNat % depth
-          let wData := (mem.wData.eval rOrig).toNat
-          let nextData := if wEn then match mem.wStrb with
-            | none => (fun a => if a == wAddr then wData else cur.data a)
-            | some strbExpr =>
-              let merged := applyByteMask (cur.data wAddr) wData (strbExpr.eval rOrig).toNat (max (mem.dataWidth / 8) 1)
-              (fun a => if a == wAddr then merged else cur.data a)
-            else cur.data
-          let nextLatch := if rEn then cur.data rAddr else cur.syncLatch
-          let nextExtra := mem.extraReads.map fun (rp : MemReadPort mem.addrWidth) =>
-            (rp.suffix, if rp.rEn.eval rOrig then cur.data ((rp.rAddr.eval rOrig).toNat % depth) else getExtraLatch cur rp.suffix)
-          ({ data := nextData, syncLatch := nextLatch, extraLatches := nextExtra } : MemRuntime)
-        | none => st.mems memName) := by
-    funext memName
-    cases hFind : m.mems.find? (fun mem => mem.name == memName) with
-    | none => rfl
-    | some mem =>
-      have hMemIn : mem ∈ m.mems := List.mem_of_find?_eq_some hFind
-      have ⟨hRa, hRe, hWe, hWa, hWd, hEx, hSt⟩ := hMemAllSub mem hMemIn
-      dsimp only
-      rw [eval_eq_of_envAgreeOn mem.rAddr (moduleLiveRoots m) rDce rOrig hRa hAgree,
-          eval_eq_of_envAgreeOn mem.rEn   (moduleLiveRoots m) rDce rOrig hRe hAgree,
-          eval_eq_of_envAgreeOn mem.wEn   (moduleLiveRoots m) rDce rOrig hWe hAgree,
-          eval_eq_of_envAgreeOn mem.wAddr (moduleLiveRoots m) rDce rOrig hWa hAgree,
-          eval_eq_of_envAgreeOn mem.wData (moduleLiveRoots m) rDce rOrig hWd hAgree]
-      have hExEq : mem.extraReads.map (fun rp =>
-          (rp.suffix, if rp.rEn.eval rDce then (st.mems memName).data ((rp.rAddr.eval rDce).toNat % 2 ^ mem.addrWidth)
-                      else getExtraLatch (st.mems memName) rp.suffix)) =
-        mem.extraReads.map (fun rp =>
-          (rp.suffix, if rp.rEn.eval rOrig then (st.mems memName).data ((rp.rAddr.eval rOrig).toNat % 2 ^ mem.addrWidth)
-                      else getExtraLatch (st.mems memName) rp.suffix)) := by
-        apply List.map_congr_left
-        intro rp hrp
-        have ⟨hRpa, hRpe⟩ := hEx rp hrp
-        rw [eval_eq_of_envAgreeOn rp.rAddr (moduleLiveRoots m) rDce rOrig hRpa hAgree,
-            eval_eq_of_envAgreeOn rp.rEn   (moduleLiveRoots m) rDce rOrig hRpe hAgree]
-      rw [hExEq]
-      cases hStrb : mem.wStrb with
-      | none => rfl
-      | some s =>
-        dsimp only
-        rw [eval_eq_of_envAgreeOn s (moduleLiveRoots m) rDce rOrig (hSt s hStrb) hAgree]
-  have hOutEq : ∀ (os : List OutAssign),
-      (∀ o ∈ os, ∀ p ∈ o.expr.freeRefs, p.1 ∈ moduleLiveRoots m) →
-      os.foldl (fun (env : HEnv) o => env.setVal (t := o.ty) o.name (o.expr.eval rDce)) HEnv.empty =
-      os.foldl (fun (env : HEnv) o => env.setVal (t := o.ty) o.name (o.expr.eval rOrig)) HEnv.empty := by
-    intro os hos
-    suffices ∀ (acc : HEnv),
-      os.foldl (fun (env : HEnv) o => env.setVal (t := o.ty) o.name (o.expr.eval rDce)) acc =
-      os.foldl (fun (env : HEnv) o => env.setVal (t := o.ty) o.name (o.expr.eval rOrig)) acc from this HEnv.empty
-    induction os with
-    | nil => intro _; rfl
-    | cons o rest ih =>
-      intro acc; simp only [List.foldl_cons]
-      rw [eval_eq_of_envAgreeOn o.expr (moduleLiveRoots m) rDce rOrig (hos o List.mem_cons_self) hAgree]
-      exact ih (fun x hx => hos x (List.mem_cons_of_mem o hx)) _
-  have hRuleEq : ∀ (rs : List HRule),
-      (∀ r ∈ rs, (∀ p ∈ r.guard.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
-                 (∀ u ∈ r.updates, ∀ p ∈ u.freeRefs, p.1 ∈ moduleLiveRoots m)) →
-      rs.foldl (LambdaHDL.stepRule rDce) st.regs =
-      rs.foldl (LambdaHDL.stepRule rOrig) st.regs := by
-    intro rs hrs
-    suffices ∀ (s : HEnv),
-      rs.foldl (LambdaHDL.stepRule rDce) s =
-      rs.foldl (LambdaHDL.stepRule rOrig) s from this st.regs
-    induction rs with
-    | nil => intro _; rfl
-    | cons r rest ih =>
-      intro s; simp only [List.foldl_cons]
-      have ⟨hG, hU⟩ := hrs r List.mem_cons_self
-      have hStep : LambdaHDL.stepRule rDce s r = LambdaHDL.stepRule rOrig s r := by
-        unfold LambdaHDL.stepRule
-        rw [eval_eq_of_envAgreeOn r.guard (moduleLiveRoots m) rDce rOrig hG hAgree]
-        split
-        · have hUpds : ∀ (us : List RegUpdate) (s0 : HEnv),
-              (∀ u ∈ us, ∀ p ∈ u.freeRefs, p.1 ∈ moduleLiveRoots m) →
-              us.foldl (fun s u => u.apply rDce s) s0 = us.foldl (fun s u => u.apply rOrig s) s0 := by
-            intro us
-            induction us with
-            | nil => intro _ _; rfl
-            | cons u us ihu =>
-              intro s0 hus; simp only [List.foldl_cons]
-              have hUpd : u.apply rDce s0 = u.apply rOrig s0 := by
-                have hu0 := hus u List.mem_cons_self
-                cases u with
-                | setReg nm ty val =>
-                  simp only [RegUpdate.apply, RegUpdate.freeRefs] at hu0 ⊢
-                  rw [eval_eq_of_envAgreeOn val (moduleLiveRoots m) rDce rOrig hu0 hAgree]
-                | setVecElem nm n iw hn el ix val =>
-                  simp only [RegUpdate.apply, RegUpdate.freeRefs] at hu0 ⊢
-                  have hix : ∀ p ∈ ix.freeRefs, p.1 ∈ moduleLiveRoots m :=
-                    fun p hp => hu0 p (List.mem_append_left _ hp)
-                  have hvl : ∀ p ∈ val.freeRefs, p.1 ∈ moduleLiveRoots m :=
-                    fun p hp => hu0 p (List.mem_append_right _ hp)
-                  rw [eval_eq_of_envAgreeOn ix (moduleLiveRoots m) rDce rOrig hix hAgree,
-                      eval_eq_of_envAgreeOn val (moduleLiveRoots m) rDce rOrig hvl hAgree]
-              rw [hUpd]
-              exact ihu _ (fun x hx => hus x (List.mem_cons_of_mem u hx))
-          exact hUpds r.updates s hU
-        · rfl
-      rw [hStep]
-      exact ih (fun x hx => hrs x (List.mem_cons_of_mem r hx)) _
-  have hOutSub : ∀ o ∈ m.outputs, ∀ p ∈ o.expr.freeRefs, p.1 ∈ moduleLiveRoots m := by
+  have hEq : dceModule m =
+      { m with wires := dceWires (moduleLiveRoots m) m.wires, outputs := m.outputs } := rfl
+  rw [hEq]
+  let roots := moduleLiveRoots m
+  -- Every signal read by memories, submodule inputs, rules and outputs is a live root.
+  have hMemR : ∀ mem ∈ m.mems, ∀ p ∈ memRefs mem, p.1 ∈ roots := by
+    intro mem hmem p hp
+    show p.1 ∈ moduleLiveRoots m
+    unfold moduleLiveRoots; rw [List.mem_eraseDups]
+    exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+      (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _
+        (List.mem_flatMap.mpr ⟨mem, hmem, List.mem_map.mpr ⟨p, hp, rfl⟩⟩))))))
+  have hSubR : ∀ sub ∈ m.submods, ∀ iw ∈ sub.inWires, ∀ p ∈ iw.expr.freeRefs, p.1 ∈ roots := by
+    intro sub hsub iw hiw p hp
+    show p.1 ∈ moduleLiveRoots m
+    unfold moduleLiveRoots; rw [List.mem_eraseDups]
+    exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+      (List.mem_append_left _ (List.mem_append_right _
+        (List.mem_flatMap.mpr ⟨sub, hsub, List.mem_flatMap.mpr ⟨iw, hiw, List.mem_map.mpr ⟨p, hp, rfl⟩⟩⟩)))))
+  have hRuleR : ∀ r ∈ m.rules, ∀ p ∈ ruleRefs r, p.1 ∈ roots := by
+    intro r hr p hp
+    show p.1 ∈ moduleLiveRoots m
+    unfold moduleLiveRoots; rw [List.mem_eraseDups]
+    apply List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+      (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+        (List.mem_append_right _ (List.mem_flatMap.mpr ⟨r, hr, ?_⟩)))))))
+    rcases List.mem_append.mp hp with hg | hu
+    · exact List.mem_append_left _ (List.mem_map.mpr ⟨p, hg, rfl⟩)
+    · obtain ⟨u, hu, hpu⟩ := List.mem_flatMap.mp hu
+      exact List.mem_append_right _ (List.mem_flatMap.mpr ⟨u, hu, List.mem_map.mpr ⟨p, hpu, rfl⟩⟩)
+  have hOutR : ∀ o ∈ m.outputs, ∀ p ∈ o.expr.freeRefs, p.1 ∈ roots := by
     intro o ho p hp
+    show p.1 ∈ moduleLiveRoots m
     unfold moduleLiveRoots; rw [List.mem_eraseDups]
     exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
       (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
         (List.mem_append_left _
           (List.mem_flatMap.mpr ⟨o, ho, List.mem_map.mpr ⟨p, hp, rfl⟩⟩)))))))
-  have hRuleSub : ∀ r ∈ m.rules,
-      (∀ p ∈ r.guard.freeRefs, p.1 ∈ moduleLiveRoots m) ∧
-      (∀ u ∈ r.updates, ∀ p ∈ u.freeRefs, p.1 ∈ moduleLiveRoots m) := by
-    intro r hr
-    constructor
-    · intro p hp
-      unfold moduleLiveRoots; rw [List.mem_eraseDups]
-      exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-        (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-          (List.mem_append_right _
-            (List.mem_flatMap.mpr ⟨r, hr, List.mem_append_left _ (List.mem_map.mpr ⟨p, hp, rfl⟩)⟩)))))))
-    · intro u hu p hp
-      unfold moduleLiveRoots; rw [List.mem_eraseDups]
-      exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-        (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-          (List.mem_append_right _
-            (List.mem_flatMap.mpr ⟨r, hr, List.mem_append_right _
-              (List.mem_flatMap.mpr ⟨u, hu, List.mem_map.mpr ⟨p, hp, rfl⟩⟩)⟩)))))))
-  cases fuel <;>
-    · dsimp only
-      apply Prod.ext
-      · dsimp only
-        have hR := hRuleEq m.rules hRuleSub
-        have hM := hMemEq
-        congr 1
-      · exact hOutEq m.outputs hOutSub
+
+  -- Q: signals not written by any wire (preserved across settling rounds);
+  -- S: live roots (everything read outside the wire list).
+  apply stepModule_congr (fun t nm => ∀ w ∈ m.wires, ¬(w.name = nm ∧ w.ty = t))
+    (fun _ nm => nm ∈ roots) fuel lookupMod m _ _ st inEnv
+    ⟨hMemR, hSubR, hRuleR⟩
+  · intro e1 e2 hAg
+    have hFull := evalWires_lookup_idem_helper m.wires hTS e1 e2 hAg
+    refine ⟨fun t nm hq => ?_, fun t nm hs => ?_⟩
+    · rw [evalWires_lookup_outside e1 _ t nm
+          (fun w hw => hq w ((dceWires_sublist roots m.wires).subset hw)),
+        evalWires_lookup_outside e2 m.wires t nm hq]
+      exact hAg t nm hq
+    · exact (dceWires_sound e1 roots m.wires t nm hs).trans (hFull t nm)
+  · intro e1 e2 hAg
+    have hFull := evalWires_lookup_idem_helper m.wires hTS e1 e2 hAg
+    have hS : Agree (fun _ nm => nm ∈ roots) (evalWires e1 (dceWires roots m.wires))
+        (evalWires e2 m.wires) :=
+      fun t nm hs => (dceWires_sound e1 roots m.wires t nm hs).trans (hFull t nm)
+    exact outFold_congr hS m.outputs hOutR
 
 /-- Apply verified output-sharing DAG CSE to an `HModule`, appending all hoisted `_cse_*`
     wires after `m.wires` while keeping all user wires, registers, and rules intact. -/

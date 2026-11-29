@@ -224,21 +224,29 @@ def subOutputDeps (m : HModule) (lookupMod : String → Option HModule) (fuel : 
       (sub.instName ++ "_" ++ op.name,
         (sub.inWires.filter fun iw => ports.contains iw.portName).flatMap fun iw => iw.expr.freeRefs.map (·.1))
 
+/-- Boolean topological-order check on a wire list: no wire reads its own name or the name of any
+    later wire. Proved equivalent to `DCE.TopSorted` (`DCE.topSortedB_iff`); `checkModule` runs it
+    first, so acceptance implies `TopSorted m.wires` (`DCE.checkModule_topSorted`). -/
+def topSortedB : List WireDecl → Bool
+  | [] => true
+  | w :: ws => (w :: ws).all (fun w' => w.expr.freeRefs.all (fun p => p.1 != w'.name)) && topSortedB ws
+
+/-- Error message for the first wire violating `topSortedB` (diagnostics only). -/
+def forwardRefMsg (modName : String) : List WireDecl → String
+  | [] => s!"[{modName}] Wire list is not topologically sorted"
+  | w :: ws =>
+    match w.expr.freeRefs.find? (fun p => (w :: ws).any (·.name == p.1)) with
+    | some (rnm, _) =>
+      s!"[{modName}] Wire '{w.name}' has forward or cyclic reference to '{rnm}' (must declare '{rnm}' first)"
+    | none => forwardRefMsg modName ws
+
 /-- Check that combinational wire, `combLUT` read-port, AND submodule output -> input dependencies
-    form an acyclic DAG, and that local wires are declared in topological order (no forward wire
-    references!). Submodule outputs are tracked per port using the child's combinational support
-    (`combOutputSupport`), so only TRUE combinational cycles are rejected. -/
+    form an acyclic DAG. Submodule outputs are tracked per port using the child's combinational
+    support (`combOutputSupport`), so only TRUE combinational cycles are rejected. -/
 private def checkWireAcyclic (m : HModule) (lookupMod : String → Option HModule) (fuel : Nat) :
     Except String Unit := do
-  let wireNames := m.wires.map (·.name)
-  -- 1. Reject forward or self wire references so Lean sweeps, SMT2, CppSim, and RTL agree 100%!
-  let mut declared : List String := []
-  for w in m.wires do
-    for (rnm, _) in w.expr.freeRefs do
-      if wireNames.contains rnm && !declared.contains rnm then
-        throw s!"[{m.name}] Wire '{w.name}' has forward or cyclic reference to '{rnm}' (must declare '{rnm}' first)"
-    declared := w.name :: declared
-  -- 2. Check combinational acyclicity across wires + `combLUT` read ports + submodule outputs
+  -- (Forward / self wire references are rejected up front by `topSortedB` in `checkModule`.)
+  -- Check combinational acyclicity across wires + `combLUT` read ports + submodule outputs
   let combMemDeps : List (String × List String) :=
     m.mems.flatMap fun mem =>
       match mem.kind with
@@ -317,6 +325,10 @@ private def checkNoZeroWidth (m : HModule) : Except String Unit := do
 /-- Statically check a single `HModule` for well-formedness. -/
 def checkModule (m : HModule) (lookupMod : String → Option HModule := fun _ => none)
     (fuel : Nat := 16) : Except String Unit := do
+  -- Reject forward or self wire references so Lean sweeps, SMT2, CppSim, and RTL agree.
+  -- This runs first so that `DCE.checkModule_topSorted` can read it off acceptance.
+  if !topSortedB m.wires then
+    throw (forwardRefMsg m.name m.wires)
   checkNoZeroWidth m
   let scope := moduleSymbolTable m
   let allNames := scope.map (·.1)
