@@ -815,6 +815,9 @@ def main (args : List String) : IO Unit := do
     (LambdaHDL.Backend.SMT2.emitBMC noAssumeGate 4)
 
   -- Emit 3 Positive Z3 Combinational Equivalence Checks (CEC: ALL 2^N inputs!)
+  -- `stepModule_cseModule_eq_of_safeB` applies to this module: fail generation if it does not.
+  if !LambdaHDL.CSEModule.cseModuleSafeB (vecMACCore 4) then
+    throw <| IO.userError "[lambda-hdl-gen] VecMACCore violates the cseModule theorem hypotheses"
   let cseMod := LambdaHDL.DAG.cseModule (vecMACCore 4)
   match LambdaHDL.Check.checkModule cseMod with
   | .error e => throw <| IO.userError s!"[lambda-hdl-gen] DAG CSE check failed: {e}"

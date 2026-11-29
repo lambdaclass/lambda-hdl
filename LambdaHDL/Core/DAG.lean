@@ -417,26 +417,48 @@ theorem eval_setVal_of_not_mem (env : HEnv) {t1 t2 : HType} (nm : String) (v : t
 /-- Predicate characterizing internal DAG CSE wire names (`"_cse_" ++ tail`). -/
 def hasCsePrefix (nm : String) : Prop := ∃ tail : String, nm = "_cse_" ++ tail
 
-def safeRef (ws : List WireDecl) (nm : String) : Prop :=
-  (¬hasCsePrefix nm) ∨ (∃ w ∈ ws, w.name = nm)
+/-- Executable check for the reserved `_cse_` prefix. -/
+def csePrefixB (nm : String) : Bool := "_cse_".toList.isPrefixOf nm.toList
 
-def exprSafe (ws : List WireDecl) {t : HType} (e : HExpr t) : Prop :=
-  ∀ p ∈ e.freeRefs, safeRef ws p.1
+theorem not_hasCsePrefix_of_csePrefixB {nm : String} (h : csePrefixB nm = false) :
+    ¬hasCsePrefix nm := by
+  rintro ⟨tail, rfl⟩
+  have : csePrefixB ("_cse_" ++ tail) = true := by
+    unfold csePrefixB
+    rw [List.isPrefixOf_iff_prefix, String.toList_append]
+    exact List.prefix_append _ _
+  rw [this] at h; cases h
 
-def stateGood (baseEnv : HEnv) (st : CSEState) : Prop :=
+/-- A reference is *safe* w.r.t. a hoisted-wire table `ws` and a predicate `P` on user signal
+    names if it is either a non-`_cse_` name satisfying `P`, or the name of a hoisted wire.
+    (`P` tracks which user signals a hoisted wire may read; `P := fun _ => True` is the
+    unrestricted case.) -/
+def safeRefP (P : String → Prop) (ws : List WireDecl) (nm : String) : Prop :=
+  (¬hasCsePrefix nm ∧ P nm) ∨ (∃ w ∈ ws, w.name = nm)
+
+def exprSafeP (P : String → Prop) (ws : List WireDecl) {t : HType} (e : HExpr t) : Prop :=
+  ∀ p ∈ e.freeRefs, safeRefP P ws p.1
+
+def stateGoodP (P : String → Prop) (baseEnv : HEnv) (st : CSEState) : Prop :=
   (∀ w ∈ st.wires, hasCsePrefix w.name) ∧
-  (∀ w ∈ st.wires, exprSafe st.wires w.expr) ∧
+  (∀ w ∈ st.wires, exprSafeP P st.wires w.expr) ∧
   (∀ w ∈ st.wires, (evalWires baseEnv st.wires).lookup w.ty w.name = w.expr.eval (evalWires baseEnv st.wires))
+
+abbrev safeRef (ws : List WireDecl) (nm : String) : Prop := safeRefP (fun _ => True) ws nm
+
+abbrev exprSafe (ws : List WireDecl) {t : HType} (e : HExpr t) : Prop := exprSafeP (fun _ => True) ws e
+
+abbrev stateGood (baseEnv : HEnv) (st : CSEState) : Prop := stateGoodP (fun _ => True) baseEnv st
 
 def stateExt (st1 st2 : CSEState) : Prop :=
   ∃ extra : List WireDecl,
     st2.wires = st1.wires ++ extra ∧
     (∀ w ∈ extra, hasCsePrefix w.name ∧ ∀ w0 ∈ st1.wires, w0.name ≠ w.name)
 
-private theorem stateExt_refl (st : CSEState) : stateExt st st :=
+theorem stateExt_refl (st : CSEState) : stateExt st st :=
   ⟨[], by simp, by intro _ h; cases h⟩
 
-private theorem stateExt_trans {s1 s2 s3 : CSEState} (h12 : stateExt s1 s2) (h23 : stateExt s2 s3) :
+theorem stateExt_trans {s1 s2 s3 : CSEState} (h12 : stateExt s1 s2) (h23 : stateExt s2 s3) :
     stateExt s1 s3 := by
   rcases h12 with ⟨e1, hw1, hp1⟩
   rcases h23 with ⟨e2, hw2, hp2⟩
@@ -447,22 +469,22 @@ private theorem stateExt_trans {s1 s2 s3 : CSEState} (h12 : stateExt s1 s2) (h23
   · have ⟨hs, hne⟩ := hp2 w h
     exact ⟨hs, fun w0 hw0 => hne w0 (by rw [hw1]; exact List.mem_append_left _ hw0)⟩
 
-private theorem safeRef_mono {ws1 ws2 : List WireDecl} {nm : String}
-    (h : safeRef ws1 nm) (hsub : ∀ w ∈ ws1, w ∈ ws2) : safeRef ws2 nm := by
+theorem safeRef_mono {P : String → Prop} {ws1 ws2 : List WireDecl} {nm : String}
+    (h : safeRefP P ws1 nm) (hsub : ∀ w ∈ ws1, w ∈ ws2) : safeRefP P ws2 nm := by
   rcases h with h1 | ⟨w, hw, heq⟩
   · exact Or.inl h1
   · exact Or.inr ⟨w, hsub w hw, heq⟩
 
-private theorem exprSafe_mono {ws1 ws2 : List WireDecl} {t : HType} {e : HExpr t}
-    (h : exprSafe ws1 e) (hsub : ∀ w ∈ ws1, w ∈ ws2) : exprSafe ws2 e :=
+theorem exprSafe_mono {P : String → Prop} {ws1 ws2 : List WireDecl} {t : HType} {e : HExpr t}
+    (h : exprSafeP P ws1 e) (hsub : ∀ w ∈ ws1, w ∈ ws2) : exprSafeP P ws2 e :=
   fun p hp => safeRef_mono (h p hp) hsub
 
-private theorem stateExt_sub {s1 s2 : CSEState} (h : stateExt s1 s2) :
+theorem stateExt_sub {s1 s2 : CSEState} (h : stateExt s1 s2) :
     ∀ w ∈ s1.wires, w ∈ s2.wires := by
   rcases h with ⟨extra, hw, _⟩
   intro w hmem; rw [hw]; exact List.mem_append_left _ hmem
 
-private theorem eval_evalWires_of_fresh (env : HEnv) (ws : List WireDecl) {t : HType} (e : HExpr t)
+theorem eval_evalWires_of_fresh (env : HEnv) (ws : List WireDecl) {t : HType} (e : HExpr t)
     (hFresh : ∀ w ∈ ws, ∀ ty, (w.name, ty) ∉ e.freeRefs) :
     e.eval (evalWires env ws) = e.eval env := by
   induction ws generalizing env with
@@ -472,8 +494,8 @@ private theorem eval_evalWires_of_fresh (env : HEnv) (ws : List WireDecl) {t : H
     rw [ih (env.setVal (t := w.ty) w.name (w.expr.eval env)) (fun w' hw' => hFresh w' (List.mem_cons_of_mem w hw'))]
     exact eval_setVal_of_not_mem env w.name _ e (hFresh w (List.mem_cons_self ..))
 
-private theorem eval_preserved_by_ext (baseEnv : HEnv) {s1 s2 : CSEState}
-    (hext : stateExt s1 s2) {t : HType} {e : HExpr t} (hsafe : exprSafe s1.wires e) :
+theorem eval_preserved_by_ext {P : String → Prop} (baseEnv : HEnv) {s1 s2 : CSEState}
+    (hext : stateExt s1 s2) {t : HType} {e : HExpr t} (hsafe : exprSafeP P s1.wires e) :
     e.eval (evalWires baseEnv s2.wires) = e.eval (evalWires baseEnv s1.wires) := by
   rcases hext with ⟨extra, hw, hp⟩
   rw [hw, evalWires_append]
@@ -481,13 +503,13 @@ private theorem eval_preserved_by_ext (baseEnv : HEnv) {s1 s2 : CSEState}
   intro w hw_ex ty hmem
   have ⟨hs, hne⟩ := hp w hw_ex
   rcases hsafe (w.name, ty) hmem with hns | ⟨w0, hw0, heq⟩
-  · exact hns hs
+  · exact hns.1 hs
   · exact hne w0 hw0 heq
 
-private theorem intern_sound (baseEnv : HEnv) {t : HType} (e : HExpr t) (st : CSEState)
-    (hGood : stateGood baseEnv st) (hSafe : exprSafe st.wires e) :
+private theorem intern_sound {P : String → Prop} (baseEnv : HEnv) {t : HType} (e : HExpr t) (st : CSEState)
+    (hGood : stateGoodP P baseEnv st) (hSafe : exprSafeP P st.wires e) :
     let (res, st') := (intern e).run st
-    stateGood baseEnv st' ∧ stateExt st st' ∧ exprSafe st'.wires res ∧
+    stateGoodP P baseEnv st' ∧ stateExt st st' ∧ exprSafeP P st'.wires res ∧
       res.eval (evalWires baseEnv st'.wires) = e.eval (evalWires baseEnv st.wires) := by
   simp only [intern, StateT.run]
   by_cases htriv : isTrivial e = true
@@ -554,17 +576,17 @@ private theorem intern_sound (baseEnv : HEnv) {t : HType} (e : HExpr t) (st : CS
         · simp only [HExpr.eval]
           rw [hEvalNew, lookup_setVal_self]
 
-private theorem mapFinM_sound (baseEnv : HEnv) {el : HType} :
+private theorem mapFinM_sound {P : String → Prop} (baseEnv : HEnv) {el : HType} :
     (n : Nat) → (elems : Fin n → HExpr el) → (st : CSEState) →
-    stateGood baseEnv st →
-    (∀ i : Fin n, exprSafe st.wires (elems i)) →
-    (∀ i : Fin n, ∀ st0, stateGood baseEnv st0 → exprSafe st0.wires (elems i) →
+    stateGoodP P baseEnv st →
+    (∀ i : Fin n, exprSafeP P st.wires (elems i)) →
+    (∀ i : Fin n, ∀ st0, stateGoodP P baseEnv st0 → exprSafeP P st0.wires (elems i) →
       let (r, st1) := (cseRewrite (elems i)).run st0
-      stateGood baseEnv st1 ∧ stateExt st0 st1 ∧ exprSafe st1.wires r ∧
+      stateGoodP P baseEnv st1 ∧ stateExt st0 st1 ∧ exprSafeP P st1.wires r ∧
         r.eval (evalWires baseEnv st1.wires) = (elems i).eval (evalWires baseEnv st0.wires)) →
     let (elems', st') := (mapFinM n (fun i => cseRewrite (elems i))).run st
-    stateGood baseEnv st' ∧ stateExt st st' ∧
-      (∀ i : Fin n, exprSafe st'.wires (elems' i)) ∧
+    stateGoodP P baseEnv st' ∧ stateExt st st' ∧
+      (∀ i : Fin n, exprSafeP P st'.wires (elems' i)) ∧
       (∀ i : Fin n, (elems' i).eval (evalWires baseEnv st'.wires) = (elems i).eval (evalWires baseEnv st.wires))
   | 0, _, st, hGood, _, _ => by
     refine ⟨hGood, stateExt_refl st, fun i => Fin.elim0 i, fun i => Fin.elim0 i⟩
@@ -593,23 +615,23 @@ private theorem mapFinM_sound (baseEnv : HEnv) {el : HType} :
           · intro j
             simp only [Fin.cases_succ]; rw [hEvalRest j, eval_preserved_by_ext baseEnv hExt01 (hSafe j.succ)]
 
-private theorem cseUnary_sound (baseEnv : HEnv) {t1 t2 : HType}
+private theorem cseUnary_sound {P : String → Prop} (baseEnv : HEnv) {t1 t2 : HType}
     (ctor : HExpr t1 → HExpr t2) (a : HExpr t1) (st : CSEState)
-    (_hGood : stateGood baseEnv st) (_hSafe : exprSafe st.wires a)
+    (_hGood : stateGoodP P baseEnv st) (_hSafe : exprSafeP P st.wires a)
     (hFree : ∀ x, (ctor x).freeRefs = x.freeRefs)
     (hEval : ∀ env1 env2 x y, x.eval env1 = y.eval env2 → (ctor x).eval env1 = (ctor y).eval env2)
     (ha : let (a', st1) := (cseRewrite a).run st
-          stateGood baseEnv st1 ∧ stateExt st st1 ∧ exprSafe st1.wires a' ∧
+          stateGoodP P baseEnv st1 ∧ stateExt st st1 ∧ exprSafeP P st1.wires a' ∧
             a'.eval (evalWires baseEnv st1.wires) = a.eval (evalWires baseEnv st.wires)) :
     let (res, st') := (do intern (ctor (← cseRewrite a))).run st
-    stateGood baseEnv st' ∧ stateExt st st' ∧ exprSafe st'.wires res ∧
+    stateGoodP P baseEnv st' ∧ stateExt st st' ∧ exprSafeP P st'.wires res ∧
       res.eval (evalWires baseEnv st'.wires) = (ctor a).eval (evalWires baseEnv st.wires) := by
   dsimp only [StateT.run, bind, StateT.bind] at ha ⊢
   cases hra : (cseRewrite a) st with
   | mk a' st1 =>
     rw [hra] at ha; dsimp only at ha ⊢
     rcases ha with ⟨hG1, hE01, hSa', hEvA⟩
-    have hSc : exprSafe st1.wires (ctor a') := fun p hp => by rw [hFree] at hp; exact hSa' p hp
+    have hSc : exprSafeP P st1.wires (ctor a') := fun p hp => by rw [hFree] at hp; exact hSa' p hp
     have hi := intern_sound baseEnv (ctor a') st1 hG1 hSc
     cases hri : (intern (ctor a')) st1 with
     | mk r st2 =>
@@ -617,23 +639,23 @@ private theorem cseUnary_sound (baseEnv : HEnv) {t1 t2 : HType}
       rcases hi with ⟨hG2, hE12, hSr, hEvR⟩
       exact ⟨hG2, stateExt_trans hE01 hE12, hSr, hEvR.trans (hEval _ _ a' a hEvA)⟩
 
-private theorem cseBin_sound (baseEnv : HEnv) {t1 t2 t3 : HType}
+private theorem cseBin_sound {P : String → Prop} (baseEnv : HEnv) {t1 t2 t3 : HType}
     (ctor : HExpr t1 → HExpr t2 → HExpr t3) (a : HExpr t1) (b : HExpr t2) (st : CSEState)
-    (hGood : stateGood baseEnv st) (hSafeA : exprSafe st.wires a) (hSafeB : exprSafe st.wires b)
+    (hGood : stateGoodP P baseEnv st) (hSafeA : exprSafeP P st.wires a) (hSafeB : exprSafeP P st.wires b)
     (hFree : ∀ x y, (ctor x y).freeRefs = x.freeRefs ++ y.freeRefs)
     (hEval : ∀ env1 env2 x1 x2 y1 y2,
       x1.eval env1 = y1.eval env2 → x2.eval env1 = y2.eval env2 →
       (ctor x1 x2).eval env1 = (ctor y1 y2).eval env2)
-    (iha : ∀ st0, stateGood baseEnv st0 → exprSafe st0.wires a →
+    (iha : ∀ st0, stateGoodP P baseEnv st0 → exprSafeP P st0.wires a →
       let (a', st1) := (cseRewrite a).run st0
-      stateGood baseEnv st1 ∧ stateExt st0 st1 ∧ exprSafe st1.wires a' ∧
+      stateGoodP P baseEnv st1 ∧ stateExt st0 st1 ∧ exprSafeP P st1.wires a' ∧
         a'.eval (evalWires baseEnv st1.wires) = a.eval (evalWires baseEnv st0.wires))
-    (ihb : ∀ st0, stateGood baseEnv st0 → exprSafe st0.wires b →
+    (ihb : ∀ st0, stateGoodP P baseEnv st0 → exprSafeP P st0.wires b →
       let (b', st1) := (cseRewrite b).run st0
-      stateGood baseEnv st1 ∧ stateExt st0 st1 ∧ exprSafe st1.wires b' ∧
+      stateGoodP P baseEnv st1 ∧ stateExt st0 st1 ∧ exprSafeP P st1.wires b' ∧
         b'.eval (evalWires baseEnv st1.wires) = b.eval (evalWires baseEnv st0.wires)) :
     let (res, st') := (do intern (ctor (← cseRewrite a) (← cseRewrite b))).run st
-    stateGood baseEnv st' ∧ stateExt st st' ∧ exprSafe st'.wires res ∧
+    stateGoodP P baseEnv st' ∧ stateExt st st' ∧ exprSafeP P st'.wires res ∧
       res.eval (evalWires baseEnv st'.wires) = (ctor a b).eval (evalWires baseEnv st.wires) := by
   dsimp only [StateT.run, bind, StateT.bind]
   have ha := iha st hGood hSafeA
@@ -646,8 +668,8 @@ private theorem cseBin_sound (baseEnv : HEnv) {t1 t2 t3 : HType}
     | mk b' st2 =>
       simp only [StateT.run] at hb; rw [hrb] at hb; dsimp only at hb ⊢
       rcases hb with ⟨hG2, hE12, hSb', hEvB⟩
-      have hSa2 : exprSafe st2.wires a' := exprSafe_mono hSa' (stateExt_sub hE12)
-      have hSc : exprSafe st2.wires (ctor a' b') := fun p hp => by
+      have hSa2 : exprSafeP P st2.wires a' := exprSafe_mono hSa' (stateExt_sub hE12)
+      have hSc : exprSafeP P st2.wires (ctor a' b') := fun p hp => by
         rw [hFree] at hp
         rcases List.mem_append.mp hp with h1 | h2
         · exact hSa2 p h1
@@ -665,10 +687,10 @@ private theorem cseBin_sound (baseEnv : HEnv) {t1 t2 t3 : HType}
     For every well-scoped `HExpr t` and good `CSEState`, `cseRewrite` preserves state
     well-formedness, monotonically extends the hoisted wire table, and produces an
     expression that evaluates **bit-for-bit identically** under `evalWires baseEnv st'.wires`! -/
-theorem cseRewrite_sound (baseEnv : HEnv) {t : HType} (e : HExpr t) (st : CSEState)
-    (hGood : stateGood baseEnv st) (hSafe : exprSafe st.wires e) :
+theorem cseRewrite_sound {P : String → Prop} (baseEnv : HEnv) {t : HType} (e : HExpr t) (st : CSEState)
+    (hGood : stateGoodP P baseEnv st) (hSafe : exprSafeP P st.wires e) :
     let (res, st') := (cseRewrite e).run st
-    stateGood baseEnv st' ∧ stateExt st st' ∧ exprSafe st'.wires res ∧
+    stateGoodP P baseEnv st' ∧ stateExt st st' ∧ exprSafeP P st'.wires res ∧
       res.eval (evalWires baseEnv st'.wires) = e.eval (evalWires baseEnv st.wires) := by
   induction e generalizing st with
   | litBit _ => exact ⟨hGood, stateExt_refl st, hSafe, rfl⟩
@@ -722,9 +744,9 @@ theorem cseRewrite_sound (baseEnv : HEnv) {t : HType} (e : HExpr t) (st : CSESta
     exact cseBin_sound baseEnv (.vecIdx hn) a b st hGood (fun p hp => hSafe p (List.mem_append_left _ hp)) (fun p hp => hSafe p (List.mem_append_right _ hp)) (fun _ _ => rfl) (fun _ _ _ _ _ _ h1 h2 => by simp [HExpr.eval, h1, h2]) iha ihb
   | mux c a b ihc iha ihb =>
     dsimp only [cseRewrite, StateT.run, bind, StateT.bind]
-    have hSafeC : exprSafe st.wires c := fun p hp => hSafe p (List.mem_append_left _ (List.mem_append_left _ hp))
-    have hSafeA : exprSafe st.wires a := fun p hp => hSafe p (List.mem_append_left _ (List.mem_append_right _ hp))
-    have hSafeB : exprSafe st.wires b := fun p hp => hSafe p (List.mem_append_right _ hp)
+    have hSafeC : exprSafeP P st.wires c := fun p hp => hSafe p (List.mem_append_left _ (List.mem_append_left _ hp))
+    have hSafeA : exprSafeP P st.wires a := fun p hp => hSafe p (List.mem_append_left _ (List.mem_append_right _ hp))
+    have hSafeB : exprSafeP P st.wires b := fun p hp => hSafe p (List.mem_append_right _ hp)
     have hc := ihc st hGood hSafeC
     cases hrc : (cseRewrite c) st with
     | mk c' st1 =>
@@ -744,7 +766,7 @@ theorem cseRewrite_sound (baseEnv : HEnv) {t : HType} (e : HExpr t) (st : CSESta
           have hE13 := stateExt_trans hE12 hE23
           have hSc3 := exprSafe_mono hSc' (stateExt_sub hE13)
           have hSa3 := exprSafe_mono hSa' (stateExt_sub hE23)
-          have hSafeM : exprSafe st3.wires (.mux c' a' b') := fun p hp => by
+          have hSafeM : exprSafeP P st3.wires (.mux c' a' b') := fun p hp => by
             rcases List.mem_append.mp hp with h1 | h2
             · rcases List.mem_append.mp h1 with h3 | h4
               · exact hSc3 p h3
@@ -762,7 +784,7 @@ theorem cseRewrite_sound (baseEnv : HEnv) {t : HType} (e : HExpr t) (st : CSESta
             rw [hEvR]; simp only [HExpr.eval, hCeq, hAeq, hBeq]
   | vecLit elems ih =>
     dsimp only [cseRewrite, StateT.run, bind, StateT.bind, pure, StateT.pure]
-    have hSafeEl : ∀ i, exprSafe st.wires (elems i) := fun i p hp =>
+    have hSafeEl : ∀ i, exprSafeP P st.wires (elems i) := fun i p hp =>
       hSafe p (by simp only [HExpr.freeRefs, List.mem_flatMap]; exact ⟨i, List.mem_finRange i, hp⟩)
     have hm := mapFinM_sound baseEnv _ elems st hGood hSafeEl ih
     cases hrm : (mapFinM _ (fun i => cseRewrite (elems i))) st with
@@ -790,7 +812,7 @@ theorem cseExpr_sound {t : HType} (e : HExpr t) (env : HEnv)
   unfold cseExpr
   have hGood0 : stateGood env ({} : CSEState) :=
     ⟨(by intro _ h; cases h), (by intro _ h; cases h), (by intro _ h; cases h)⟩
-  have hSafe0 : exprSafe ({} : CSEState).wires e.opt := fun p hp => Or.inl (hFresh p hp)
+  have hSafe0 : exprSafe ({} : CSEState).wires e.opt := fun p hp => Or.inl ⟨hFresh p hp, trivial⟩
   have h := cseRewrite_sound env e.opt {} hGood0 hSafe0
   cases hr : (cseRewrite e.opt) {} with
   | mk root st =>
@@ -817,7 +839,7 @@ theorem cseWireDecl_sound (w : WireDecl) (env : HEnv) (id0 : Nat)
   have hGood0 : stateGood env ({ nextId := id0, wires := [] } : CSEState) :=
     ⟨(by intro _ h; cases h), (by intro _ h; cases h), (by intro _ h; cases h)⟩
   have hSafe0 : exprSafe ({ nextId := id0, wires := [] } : CSEState).wires w.expr.opt :=
-    fun p hp => Or.inl (hFresh p hp)
+    fun p hp => Or.inl ⟨hFresh p hp, trivial⟩
   have h := cseRewrite_sound env w.expr.opt { nextId := id0, wires := [] } hGood0 hSafe0
   cases hr : (cseRewrite w.expr.opt) { nextId := id0, wires := [] } with
   | mk e' st =>
@@ -877,7 +899,7 @@ theorem cseOutList_sound (os : List OutAssign) (env : HEnv) (st0 : CSEState)
   | cons o rest ih =>
     simp only [cseOutList, StateT.run, bind, StateT.bind, pure, StateT.pure]
     have hSafeO : exprSafe st0.wires o.expr.opt :=
-      fun p hp => Or.inl (hFresh o List.mem_cons_self p hp)
+      fun p hp => Or.inl ⟨hFresh o List.mem_cons_self p hp, trivial⟩
     have ho := cseRewrite_sound env o.expr.opt st0 hGood hSafeO
     cases hr : (cseRewrite o.expr.opt) st0 with
     | mk e' st1 =>
@@ -899,29 +921,41 @@ theorem cseOutList_sound (os : List OutAssign) (env : HEnv) (st0 : CSEState)
         rw [hEqO]
         exact hFold _
 
-/-- Apply collision-free automatic DAG CSE across all wires and outputs of an `HModule`,
-    preserving topological wire ordering (every hoisted `_cse_*` wire is emitted immediately
-    before the wire or output that references it) and starting IDs past any existing `_cse_` names! -/
-def cseModule (m : HModule) : HModule :=
+/-- Rewrite a wire list in order against one shared `CSEState`, emitting each wire's newly
+    hoisted `_cse_*` wires immediately before the rewritten wire. -/
+def cseWireList : List WireDecl → CSEM (List WireDecl)
+  | [] => return []
+  | w :: rest => do
+    let ws ← cseWireDecl w
+    let rest' ← cseWireList rest
+    return ws ++ rest'
+
+/-- The stateful part of `cseModule`: rewrite all wires, then all outputs, against one shared
+    hoisting table; output-hoisted wires are appended after the rewritten wire list. -/
+def cseAction (m : HModule) : CSEM (List WireDecl × List OutAssign) := do
+  let emittedWires ← cseWireList m.wires
+  let prevOutLen := (← get).wires.length
+  let newOuts ← cseOutList m.outputs
+  let addedOutWires := (← get).wires.drop prevOutLen
+  return (emittedWires ++ addedOutWires, newOuts)
+
+/-- First `_cse_` index not used by any input, register, wire or output name of `m`. -/
+def cseInitNextId (m : HModule) : Nat :=
   let usedNames : List String :=
     m.inputs.map (·.name) ++ m.regs.map (·.name) ++ m.wires.map (·.name) ++ m.outputs.map (·.name)
-  let initNextId : Nat :=
-    usedNames.foldl (fun acc nm =>
-      if nm.startsWith "_cse_" then
-        match (nm.drop 5).toNat? with
-        | some k => max acc (k + 1)
-        | none => max acc (acc + 1)
-      else acc) 0
-  let action : CSEM (List WireDecl × List OutAssign) := do
-    let mut emittedWires : List WireDecl := []
-    for w in m.wires do
-      let ws ← cseWireDecl w
-      emittedWires := emittedWires ++ ws
-    let prevOutLen := (← get).wires.length
-    let newOuts ← cseOutList m.outputs
-    let addedOutWires := (← get).wires.drop prevOutLen
-    return (emittedWires ++ addedOutWires, newOuts)
-  let ((ws, os), _) := action.run { nextId := initNextId }
-  { m with wires := ws, outputs := os }
+  usedNames.foldl (fun acc nm =>
+    if nm.startsWith "_cse_" then
+      match (nm.drop 5).toNat? with
+      | some k => max acc (k + 1)
+      | none => max acc (acc + 1)
+    else acc) 0
+
+/-- Apply collision-free automatic DAG CSE across all wires and outputs of an `HModule`,
+    preserving topological wire ordering (every hoisted `_cse_*` wire is emitted immediately
+    before the wire or output that references it) and starting IDs past any existing `_cse_` names!
+    Soundness: `CSEModule.stepModule_cseModule_eq`. -/
+def cseModule (m : HModule) : HModule :=
+  let r := (cseAction m).run { nextId := cseInitNextId m }
+  { m with wires := r.1.1, outputs := r.1.2 }
 
 end LambdaHDL.DAG
