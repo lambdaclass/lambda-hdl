@@ -141,6 +141,75 @@ def guardedFIFO4 : HModule :=
 def guardedFIFO4Design : HDesign :=
   { top := "GuardedFIFO4", modules := [guardedFIFO4] }
 
+/-- Generic parameterized depth `2^addrW` × `dataW`-bit Guarded Atomic Rule FIFO
+    (used for verified microarchitectural Pareto sweeps: `GuardedFIFO4`, `GuardedFIFO8`, `GuardedFIFO16`). -/
+def guardedFIFO (modName : String) (addrW : Nat) (dataW : Nat := 32) : HModule :=
+  let hDepth : 2 ^ addrW > 0 := Nat.two_pow_pos addrW
+  let depth  := 2 ^ addrW
+  let countW := addrW + 1
+  let enqValid := bitRef "enq_valid"
+  let enqData  := bvRef dataW "enq_data"
+  let deqReady := bitRef "deq_ready"
+  let buf      := vecRef depth (.bv dataW) "buf"
+  let rptr     := bvRef addrW "rptr"
+  let wptr     := bvRef addrW "wptr"
+  let count    := bvRef countW "count"
+  let notFull  := bitRef "not_full"
+  let notEmpty := bitRef "not_empty"
+  let doEnq    := bitRef "do_enq"
+  let doDeq    := bitRef "do_deq"
+  { name    := modName
+    inputs  := [
+      { name := "enq_valid", ty := .bit },
+      { name := "enq_data",  ty := .bv dataW },
+      { name := "deq_ready", ty := .bit }
+    ]
+    wires   := [
+      { name := "not_full",  ty := .bit, expr := .bvUlt count (.litBV (BitVec.ofNat countW depth)) },
+      { name := "not_empty", ty := .bit, expr := ~~~(count === .litBV (BitVec.ofNat countW 0)) },
+      { name := "do_enq",    ty := .bit, expr := enqValid &&& notFull },
+      { name := "do_deq",    ty := .bit, expr := deqReady &&& notEmpty }
+    ]
+    regs    := [
+      { name := "buf",   ty := .vec depth (.bv dataW), init := (HType.vec depth (.bv dataW)).zero },
+      { name := "rptr",  ty := .bv addrW,              init := BitVec.ofNat addrW 0 },
+      { name := "wptr",  ty := .bv addrW,              init := BitVec.ofNat addrW 0 },
+      { name := "count", ty := .bv countW,             init := BitVec.ofNat countW 0 }
+    ]
+    rules   := [
+      { name    := "rule_push_only"
+        guard   := doEnq &&& ~~~doDeq
+        updates := [
+          .setVecElem "buf" depth addrW hDepth (.bv dataW) wptr enqData,
+          .setReg "wptr"  (.bv addrW)  (wptr + .litBV (BitVec.ofNat addrW 1)),
+          .setReg "count" (.bv countW) (count + .litBV (BitVec.ofNat countW 1))
+        ] },
+      { name    := "rule_pop_only"
+        guard   := ~~~doEnq &&& doDeq
+        updates := [
+          .setReg "rptr"  (.bv addrW)  (rptr + .litBV (BitVec.ofNat addrW 1)),
+          .setReg "count" (.bv countW) (count - .litBV (BitVec.ofNat countW 1))
+        ] },
+      { name    := "rule_push_and_pop"
+        guard   := doEnq &&& doDeq
+        updates := [
+          .setVecElem "buf" depth addrW hDepth (.bv dataW) wptr enqData,
+          .setReg "wptr" (.bv addrW) (wptr + .litBV (BitVec.ofNat addrW 1)),
+          .setReg "rptr" (.bv addrW) (rptr + .litBV (BitVec.ofNat addrW 1))
+        ] }
+    ]
+    asserts := [
+      { name := "fifo_count_bounded"
+        cond := HExpr.bvUle count (.litBV (BitVec.ofNat countW depth))
+        msg  := s!"{modName} occupancy exceeded depth {depth}" }
+    ]
+    outputs := [
+      { name := "enq_ready", ty := .bit,      expr := notFull },
+      { name := "deq_valid", ty := .bit,      expr := notEmpty },
+      { name := "deq_data",  ty := .bv dataW, expr := .vecIdx hDepth buf rptr },
+      { name := "occ",       ty := .bv countW, expr := count }
+    ] }
+
 /-! ## 3. `SyncBRAM256` (Explicit 256 × 32-bit `MemKind.syncBRAM`) -/
 
 /-- Explicit 256 × 32-bit synchronous Block RAM (`MemKind.syncBRAM`),

@@ -614,4 +614,198 @@ theorem stepModule_dce_eq (fuel : Nat) (lookupMod : String → Option HModule)
         congr 1
       · exact hOutEq m.outputs hOutSub
 
+/-- Apply verified output-sharing DAG CSE to an `HModule`, appending all hoisted `_cse_*`
+    wires after `m.wires` while keeping all user wires, registers, and rules intact. -/
+def cseOutputsModule (m : HModule) : HModule :=
+  let (os', st) := (LambdaHDL.DAG.cseOutList m.outputs).run {}
+  { m with wires := m.wires ++ st.wires, outputs := os' }
+
+private theorem evalWires_cse_outside (ws : List WireDecl)
+    (hCse : ∀ w ∈ ws, LambdaHDL.DAG.hasCsePrefix w.name)
+    (t : HType) (nm : String) (hFresh : ¬LambdaHDL.DAG.hasCsePrefix nm) :
+    ∀ env : HEnv, (evalWires env ws).lookup t nm = env.lookup t nm := by
+  induction ws with
+  | nil => intro _; rfl
+  | cons w rest ih =>
+    intro env
+    change (evalWires (env.setVal (t := w.ty) w.name (w.expr.eval env)) rest).lookup t nm = env.lookup t nm
+    rw [ih (fun x hx => hCse x (List.mem_cons_of_mem w hx))]
+    have hne : nm ≠ w.name := fun heq => hFresh (heq ▸ hCse w List.mem_cons_self)
+    exact lookup_setVal_ne' env w.name nm _ hne
+
+/-- **Whole-Module Output DAG CSE Preservation (`stepModule_cseOutputs_eq`)**:
+    For any topologically-sorted flat module (`m.mems = []`, `m.submods = []`) whose signals
+    avoid the internal `_cse_` prefix, hoisting shared subexpressions across ALL outputs via
+    `cseOutputsModule m` produces the **EXACT SAME `(nextState, outEnv)`** under `stepModule`! -/
+theorem stepModule_cseOutputs_eq (fuel : Nat) (lookupMod : String → Option HModule)
+    (m : HModule) (st : ModState) (inEnv : HEnv)
+    (hNoMems : m.mems = []) (hNoSubs : m.submods = []) (hTS : TopSorted m.wires)
+    (hWiresFresh : ∀ w ∈ m.wires, ∀ p ∈ w.expr.freeRefs, ¬LambdaHDL.DAG.hasCsePrefix p.1)
+    (hRulesFresh : ∀ r ∈ m.rules,
+      (∀ p ∈ r.guard.freeRefs, ¬LambdaHDL.DAG.hasCsePrefix p.1) ∧
+      (∀ u ∈ r.updates, ∀ p ∈ u.freeRefs, ¬LambdaHDL.DAG.hasCsePrefix p.1))
+    (hOutsFresh : ∀ o ∈ m.outputs, ∀ p ∈ o.expr.opt.freeRefs, ¬LambdaHDL.DAG.hasCsePrefix p.1) :
+    LambdaHDL.stepModule fuel lookupMod (cseOutputsModule m) st inEnv =
+      LambdaHDL.stepModule fuel lookupMod m st inEnv := by
+  unfold LambdaHDL.stepModule cseOutputsModule
+  simp only [hNoMems, hNoSubs, List.foldl_nil, List.find?_nil]
+  let env0 := m.inputs.foldl (fun (env : HEnv) p => env.setVal (t := p.ty) p.name (inEnv.lookup p.ty p.name)) st.regs
+  let baseE := evalWires env0 m.wires
+  have hGood0 : LambdaHDL.DAG.stateGood baseE ({} : LambdaHDL.DAG.CSEState) :=
+    ⟨(by intro _ h; cases h), (by intro _ h; cases h), (by intro _ h; cases h)⟩
+  have hCse := LambdaHDL.DAG.cseOutList_sound m.outputs baseE {} hGood0 hOutsFresh
+  cases hRun : (LambdaHDL.DAG.cseOutList m.outputs).run {} with
+  | mk os' cseSt =>
+    rw [hRun] at hCse
+    dsimp only at hCse ⊢
+    rcases hCse with ⟨hG1, _, hOutFold⟩
+    have hPass1 : evalWires env0 (m.wires ++ cseSt.wires) = evalWires baseE cseSt.wires :=
+      LambdaHDL.DAG.evalWires_append env0 m.wires cseSt.wires
+    have hNonCsePass1 : ∀ t nm, ¬LambdaHDL.DAG.hasCsePrefix nm →
+        (evalWires baseE cseSt.wires).lookup t nm = baseE.lookup t nm :=
+      fun t nm hfr => evalWires_cse_outside cseSt.wires hG1.1 t nm hfr baseE
+    have hWiresAgree : ∀ (ws : List WireDecl) (e1 e2 : HEnv),
+        (∀ w ∈ ws, ∀ p ∈ w.expr.freeRefs, ¬LambdaHDL.DAG.hasCsePrefix p.1) →
+        (∀ t nm, ¬LambdaHDL.DAG.hasCsePrefix nm → e1.lookup t nm = e2.lookup t nm) →
+        ∀ t nm, ¬LambdaHDL.DAG.hasCsePrefix nm →
+          (evalWires e1 ws).lookup t nm = (evalWires e2 ws).lookup t nm := by
+      intro ws
+      induction ws with
+      | nil => intro e1 e2 _ hAgr t nm hfr; exact hAgr t nm hfr
+      | cons w rest ih =>
+        intro e1 e2 hWf hAgr t nm hfr
+        change (evalWires (e1.setVal (t := w.ty) w.name (w.expr.eval e1)) rest).lookup t nm =
+          (evalWires (e2.setVal (t := w.ty) w.name (w.expr.eval e2)) rest).lookup t nm
+        have hWeq : w.expr.eval e1 = w.expr.eval e2 := by
+          apply eval_eq_of_envAgreeOn w.expr (w.expr.freeRefs.map (·.1)) e1 e2
+          · intro p hp; exact List.mem_map.mpr ⟨p, hp, rfl⟩
+          · intro ty rnm hrnm
+            rcases List.mem_map.mp hrnm with ⟨⟨rnm', ty'⟩, hmem, rfl⟩
+            exact hAgr ty rnm' (hWf w List.mem_cons_self (rnm', ty') hmem)
+        rw [hWeq]
+        exact ih _ _ (fun x hx => hWf x (List.mem_cons_of_mem w hx))
+          (fun t' nm' hfr' => lookup_setVal_eq_of_eq e1 e2 w.name nm' _ (hAgr t' nm' hfr')) t nm hfr
+    have hPass2WiresEq : ∀ t nm, ¬LambdaHDL.DAG.hasCsePrefix nm →
+        (evalWires (evalWires baseE cseSt.wires) m.wires).lookup t nm = baseE.lookup t nm := by
+      intro t nm hfr
+      rw [hWiresAgree m.wires (evalWires baseE cseSt.wires) baseE hWiresFresh hNonCsePass1 t nm hfr]
+      exact evalWires_idempotent env0 m.wires hTS t nm
+    let e1 := evalWires (evalWires baseE cseSt.wires) m.wires
+    have hReadAgreeNonCse : ∀ t nm, ¬LambdaHDL.DAG.hasCsePrefix nm →
+        (evalWires (evalWires env0 (m.wires ++ cseSt.wires)) (m.wires ++ cseSt.wires)).lookup t nm =
+        (evalWires (evalWires env0 m.wires) m.wires).lookup t nm := by
+      intro t nm hfr
+      rw [hPass1, LambdaHDL.DAG.evalWires_append,
+          evalWires_cse_outside cseSt.wires hG1.1 t nm hfr,
+          hPass2WiresEq t nm hfr,
+          evalWires_idempotent env0 m.wires hTS t nm]
+    have hGoodE1 : LambdaHDL.DAG.stateGood e1 ({} : LambdaHDL.DAG.CSEState) :=
+      ⟨(by intro _ h; cases h), (by intro _ h; cases h), (by intro _ h; cases h)⟩
+    have hCseE1 := LambdaHDL.DAG.cseOutList_sound m.outputs e1 {} hGoodE1 hOutsFresh
+    rw [hRun] at hCseE1
+    dsimp only at hCseE1
+    have hOutFoldE1 := hCseE1.2.2 HEnv.empty
+    have hOutE1ToBase : ∀ (os : List OutAssign) (acc : HEnv),
+        (∀ o ∈ os, ∀ p ∈ o.expr.opt.freeRefs, ¬LambdaHDL.DAG.hasCsePrefix p.1) →
+        os.foldl (fun (e : HEnv) o => e.setVal (t := o.ty) o.name (o.expr.eval e1)) acc =
+        os.foldl (fun (e : HEnv) o => e.setVal (t := o.ty) o.name (o.expr.eval (evalWires baseE m.wires))) acc := by
+      intro os
+      induction os with
+      | nil => intro _ _; rfl
+      | cons o rest ih =>
+        intro acc hos
+        simp only [List.foldl_cons]
+        have hEqO : o.expr.eval e1 = o.expr.eval (evalWires baseE m.wires) := by
+          rw [← LambdaHDL.Proofs.eval_opt e1 o.expr, ← LambdaHDL.Proofs.eval_opt (evalWires baseE m.wires) o.expr]
+          apply eval_eq_of_envAgreeOn o.expr.opt (o.expr.opt.freeRefs.map (·.1)) e1 (evalWires baseE m.wires)
+          · intro p hp; exact List.mem_map.mpr ⟨p, hp, rfl⟩
+          · intro ty rnm hrnm
+            rcases List.mem_map.mp hrnm with ⟨⟨rnm', ty'⟩, hmem, rfl⟩
+            have hfr := hos o List.mem_cons_self (rnm', ty') hmem
+            rw [hPass2WiresEq ty rnm' hfr, evalWires_idempotent env0 m.wires hTS ty rnm']
+        rw [hEqO]
+        exact ih _ (fun x hx => hos x (List.mem_cons_of_mem o hx))
+    have hOutEq :
+        os'.foldl (fun (e : HEnv) o => e.setVal (t := o.ty) o.name
+          (o.expr.eval (evalWires (evalWires env0 (m.wires ++ cseSt.wires)) (m.wires ++ cseSt.wires)))) HEnv.empty =
+        m.outputs.foldl (fun (e : HEnv) o => e.setVal (t := o.ty) o.name
+          (o.expr.eval (evalWires (evalWires env0 m.wires) m.wires))) HEnv.empty := by
+      have hRw : evalWires (evalWires env0 (m.wires ++ cseSt.wires)) (m.wires ++ cseSt.wires) =
+          evalWires e1 cseSt.wires := by
+        rw [hPass1, LambdaHDL.DAG.evalWires_append]
+      rw [hRw, hOutFoldE1]
+      exact hOutE1ToBase m.outputs HEnv.empty hOutsFresh
+    let rCse := evalWires (evalWires env0 (m.wires ++ cseSt.wires)) (m.wires ++ cseSt.wires)
+    let rOrig := evalWires (evalWires env0 m.wires) m.wires
+    have hRuleEq : ∀ (rs : List HRule) (s : HEnv),
+        (∀ r ∈ rs,
+          (∀ p ∈ r.guard.freeRefs, ¬LambdaHDL.DAG.hasCsePrefix p.1) ∧
+          (∀ u ∈ r.updates, ∀ p ∈ u.freeRefs, ¬LambdaHDL.DAG.hasCsePrefix p.1)) →
+        rs.foldl (LambdaHDL.stepRule rCse) s = rs.foldl (LambdaHDL.stepRule rOrig) s := by
+      intro rs
+      induction rs with
+      | nil => intro _ _; rfl
+      | cons r rest ih =>
+        intro s hrs
+        simp only [List.foldl_cons]
+        have ⟨hG, hU⟩ := hrs r List.mem_cons_self
+        have hStep : LambdaHDL.stepRule rCse s r = LambdaHDL.stepRule rOrig s r := by
+          unfold LambdaHDL.stepRule
+          have hGuardEq : r.guard.eval rCse = r.guard.eval rOrig := by
+            apply eval_eq_of_envAgreeOn r.guard (r.guard.freeRefs.map (·.1)) rCse rOrig
+            · intro p hp; exact List.mem_map.mpr ⟨p, hp, rfl⟩
+            · intro ty rnm hrnm
+              rcases List.mem_map.mp hrnm with ⟨⟨rnm', ty'⟩, hmem, rfl⟩
+              exact hReadAgreeNonCse ty rnm' (hG (rnm', ty') hmem)
+          rw [hGuardEq]
+          split
+          · have hUpds : ∀ (us : List RegUpdate) (s0 : HEnv),
+                (∀ u ∈ us, ∀ p ∈ u.freeRefs, ¬LambdaHDL.DAG.hasCsePrefix p.1) →
+                us.foldl (fun s u => u.apply rCse s) s0 = us.foldl (fun s u => u.apply rOrig s) s0 := by
+              intro us
+              induction us with
+              | nil => intro _ _; rfl
+              | cons u us ihu =>
+                intro s0 hus; simp only [List.foldl_cons]
+                have hUpd : u.apply rCse s0 = u.apply rOrig s0 := by
+                  have hu0 := hus u List.mem_cons_self
+                  cases u with
+                  | setReg nm ty val =>
+                    simp only [RegUpdate.apply, RegUpdate.freeRefs] at hu0 ⊢
+                    have hValEq : val.eval rCse = val.eval rOrig := by
+                      apply eval_eq_of_envAgreeOn val (val.freeRefs.map (·.1)) rCse rOrig
+                      · intro p hp; exact List.mem_map.mpr ⟨p, hp, rfl⟩
+                      · intro ty' rnm hrnm
+                        rcases List.mem_map.mp hrnm with ⟨⟨rnm', ty''⟩, hmem, rfl⟩
+                        exact hReadAgreeNonCse ty' rnm' (hu0 (rnm', ty'') hmem)
+                    rw [hValEq]
+                  | setVecElem nm n iw hn el ix val =>
+                    simp only [RegUpdate.apply, RegUpdate.freeRefs] at hu0 ⊢
+                    have hIxEq : ix.eval rCse = ix.eval rOrig := by
+                      apply eval_eq_of_envAgreeOn ix (ix.freeRefs.map (·.1)) rCse rOrig
+                      · intro p hp; exact List.mem_map.mpr ⟨p, hp, rfl⟩
+                      · intro ty' rnm hrnm
+                        rcases List.mem_map.mp hrnm with ⟨⟨rnm', ty''⟩, hmem, rfl⟩
+                        exact hReadAgreeNonCse ty' rnm' (hu0 (rnm', ty'') (List.mem_append_left _ hmem))
+                    have hValEq : val.eval rCse = val.eval rOrig := by
+                      apply eval_eq_of_envAgreeOn val (val.freeRefs.map (·.1)) rCse rOrig
+                      · intro p hp; exact List.mem_map.mpr ⟨p, hp, rfl⟩
+                      · intro ty' rnm hrnm
+                        rcases List.mem_map.mp hrnm with ⟨⟨rnm', ty''⟩, hmem, rfl⟩
+                        exact hReadAgreeNonCse ty' rnm' (hu0 (rnm', ty'') (List.mem_append_right _ hmem))
+                    rw [hIxEq, hValEq]
+                rw [hUpd]
+                exact ihu _ (fun x hx => hus x (List.mem_cons_of_mem u hx))
+            exact hUpds r.updates s hU
+          · rfl
+        rw [hStep]
+        exact ih _ (fun x hx => hrs x (List.mem_cons_of_mem r hx))
+    cases fuel <;>
+      · dsimp only
+        apply Prod.ext
+        · dsimp only
+          have hR := hRuleEq m.rules st.regs hRulesFresh
+          congr 1
+        · exact hOutEq
+
 end LambdaHDL.DCE

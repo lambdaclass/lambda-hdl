@@ -49,6 +49,7 @@
               iverilog
               yosys
               nextpnr
+              trellis     # Project Trellis (`ecppack`) for flashable Lattice ECP5-85F `.bit` bitstreams!
               z3          # SMT-LIB2 solver for live BMC & Unbounded k-Induction proofs!
               clang
               gcc

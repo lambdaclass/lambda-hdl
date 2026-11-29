@@ -13,5 +13,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
-      - name: Run full LambdaHDL formal verification, RTL+Gate LEC, arcilator, Verilator, Yosys, ECP5 P&R & AI synthesis loop
-        run: nix develop --command make all yosys pnr ai_loop
+      - name: Run full LambdaHDL formal verification, RTL+Gate LEC, arcilator, Verilator, Yosys, ECP5 P&R, AI synthesis loop & ULX3S bitstream
+        run: nix develop --command make all yosys pnr ai_loop bitstream

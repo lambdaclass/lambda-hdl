@@ -34,3 +34,5 @@ import LambdaHDL.Backend.Verilog
 import LambdaHDL.Backend.CppSim
 import LambdaHDL.Backend.SMT2
 import LambdaHDL.Examples.Showcase
+import LambdaHDL.Examples.AsyncFIFORefinement
+import LambdaHDL.Examples.ULX3STop

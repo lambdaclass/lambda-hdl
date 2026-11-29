@@ -2,7 +2,7 @@ import Lake
 open Lake DSL
 
 package «lambda-hdl» where
-  version := v!"0.16.0"
+  version := v!"0.17.0"
 
 @[default_target]
 lean_lib «LambdaHDL» where

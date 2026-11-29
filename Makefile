@@ -1,4 +1,4 @@
-.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys pnr ai_loop clean
+.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys pnr ai_loop bitstream clean
 
 DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop SkidBuffer32 RRArbiter4 Sync2R1W256 ByteMaskBRAM256 LookupROM64 CombMACChain_ElasticPipe2 UARTTx SPIMaster DirectMappedCache16
 
@@ -12,7 +12,7 @@ gen: build
 	lake exe lambda-hdl-gen
 
 firtool: gen
-	set -e; for d in $(DESIGNS) CDCSync2FF SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AXISSkid32 AXISWidthUp32to64 AXI4Crossbar2x2 AsyncFIFO4 AsyncFIFO4DualClk CombMACChain_Pipe2 DualSkidTop ContractGate PLLClockWrap; do \
+	set -e; for d in $(DESIGNS) CDCSync2FF SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AXISSkid32 AXISWidthUp32to64 AXI4Crossbar2x2 AsyncFIFO4 AsyncFIFO4DualClk CombMACChain_Pipe2 DualSkidTop ContractGate PLLClockWrap GuardedFIFO8 GuardedFIFO16 SkidBuffer64 ULX3SDemoSoC; do \
 	  firtool --format=fir --disable-all-randomization --strip-debug-info --verification-flavor=if-else-fatal --lowering-options=disallowLocalVariables,disallowPackedArrays gen/$$d.fir -o gen/$${d}_firtool.sv; \
 	done
 	@echo "=== Checking true hierarchy in gen/DualCoreTop_firtool.sv ==="
@@ -26,7 +26,7 @@ cppsim: gen
 
 verilator: firtool
 	@echo "=== Verilator Flow A: CIRCT firtool SystemVerilog ==="
-	@for d in $(DESIGNS); do \
+	@set -e; for d in $(DESIGNS); do \
 	  verilator --cc --build -j 0 --top-module $$d --prefix V$$d \
 	    --Mdir sim/obj_firtool_$$d gen/$${d}_firtool.sv -Wno-WIDTH -Wno-UNUSED; \
 	done
@@ -40,7 +40,7 @@ verilator: firtool
 	  -pthread -o sim/obj_firtool_DualCoreTop/run_firtool
 	./sim/obj_firtool_DualCoreTop/run_firtool
 	@echo "=== Verilator Flow B: Direct Standalone SystemVerilog ==="
-	@for d in $(DESIGNS); do \
+	@set -e; for d in $(DESIGNS); do \
 	  verilator --cc --build -j 0 --top-module $$d --prefix V$$d \
 	    --Mdir sim/obj_direct_$$d gen/$$d.sv -Wno-WIDTH -Wno-UNUSED; \
 	done
@@ -56,13 +56,13 @@ verilator: firtool
 
 bmc: gen
 	@echo "=== Live Fail-Closed Z3 Formal Verification: BMC/k-Ind/Hier/Comp/BRAM, CEC & Diff Oracles (ALL UNSAT, rc=0!) ==="
-	@set -e; for f in SkidBuffer32_bmc SkidBuffer32_kind GuardedFIFO4_bmc GuardedFIFO4_kind SplitToAXI4Bridge_bmc SplitToAXI4Bridge_kind AXI4LiteCSR_bmc AXI4LiteCSR_kind AXI4Mux4_bmc AXI4Mux4_kind AXI4BurstDMA_bmc AXI4BurstDMA_kind AXISSkid32_bmc AXISSkid32_kind AXISWidthUp32to64_bmc AXISWidthUp32to64_kind AXI4Crossbar2x2_bmc AXI4Crossbar2x2_kind UARTTx_bmc UARTTx_kind SPIMaster_bmc SPIMaster_kind DirectMappedCache16_bmc DirectMappedCache16_refine_base DirectMappedCache16_refine_kind AsyncFIFO4_bmc DualSkidTop_hier_bmc DualSkidTop_hier_kind ContractGate_bmc ContractGate_kind ContractWrap_comp_base ContractWrap_comp_kind CEC_VecMACCore_cse CEC_RRArb4_opt CEC_DeadWire_dce DiffOracle_GuardedFIFO4 DiffOracle_DirectMappedCache16 DiffOracle_ByteMaskBRAM256 DiffOracle_BVVecEdge; do \
+	@set -e; for f in SkidBuffer32_bmc SkidBuffer32_kind SkidBuffer64_bmc SkidBuffer64_kind GuardedFIFO4_bmc GuardedFIFO4_kind GuardedFIFO8_bmc GuardedFIFO8_kind GuardedFIFO16_bmc GuardedFIFO16_kind SplitToAXI4Bridge_bmc SplitToAXI4Bridge_kind AXI4LiteCSR_bmc AXI4LiteCSR_kind AXI4Mux4_bmc AXI4Mux4_kind AXI4BurstDMA_bmc AXI4BurstDMA_kind AXISSkid32_bmc AXISSkid32_kind AXISWidthUp32to64_bmc AXISWidthUp32to64_kind AXI4Crossbar2x2_bmc AXI4Crossbar2x2_kind UARTTx_bmc UARTTx_kind SPIMaster_bmc SPIMaster_kind DirectMappedCache16_bmc DirectMappedCache16_refine_base DirectMappedCache16_refine_kind AsyncFIFO4_bmc AsyncFIFO4DualClk_queue_base AsyncFIFO4DualClk_queue_kind DualSkidTop_hier_bmc DualSkidTop_hier_kind ContractGate_bmc ContractGate_kind ContractWrap_comp_base ContractWrap_comp_kind CEC_VecMACCore_cse CEC_RRArb4_opt CEC_DeadWire_dce DiffOracle_GuardedFIFO4 DiffOracle_DirectMappedCache16 DiffOracle_ByteMaskBRAM256 DiffOracle_BVVecEdge; do \
 	  out=$$(z3 gen/$$f.smt2 2>&1); rc=$$?; \
 	  echo "  [POS] z3 gen/$$f.smt2 -> $$out (rc=$$rc)"; \
 	  if [ $$rc -ne 0 ] || [ "$$out" != "unsat" ]; then echo "[FAIL] $$f returned rc=$$rc out='$$out' (expected exact unsat)!"; exit 1; fi; \
 	done
 	@echo "=== Z3 HCover Reachability Witnesses (ALL MUST BE SAT, rc=0!) ==="
-	@set -e; for f in DirectMappedCache16_cover_hit DirectMappedCache16_cover_miss; do \
+	@set -e; for f in DirectMappedCache16_cover_hit DirectMappedCache16_cover_miss AsyncFIFO4DualClk_cover_2pops; do \
 	  out=$$(z3 gen/$$f.smt2 2>&1); rc=$$?; \
 	  echo "  [COV] z3 gen/$$f.smt2 -> $$out (rc=$$rc, reachable!)"; \
 	  if [ $$rc -ne 0 ] || [ "$$out" != "sat" ]; then echo "[FAIL] Cover $$f returned rc=$$rc out='$$out' (expected exact sat)!"; exit 1; fi; \
@@ -77,17 +77,17 @@ bmc: gen
 	  echo "  [IC3-NEG] z3 Spacer gen/Mutant_Spacer_SkidBuffer32_bug_chc.smt2 -> $$out (rc=$$rc, bug caught!)"; \
 	  if [ $$rc -ne 0 ] || [ "$$out" != "unsat" ]; then echo "[FAIL] Spacer mutant returned rc=$$rc out='$$out' (expected exact unsat)!"; exit 1; fi
 	@echo "=== Non-Vacuity & Adversarial Soundness Mutant Audit (ALL MUST BE SAT, rc=0!) ==="
-	@set -e; for f in Mutant_SkidBuffer32_bug_bmc Mutant_DualSkidTop_hier_bmc Mutant_ContractGate_noassume_bmc Mutant_ContractBreakNext_comp_kind Mutant_ContractBreakAtReset_comp_base Mutant_AXI4Bridge_bug_bmc Mutant_AXI4BurstDMA_bug_bmc Mutant_UARTTx_bug_bmc Mutant_CacheStoreWithoutWrite Mutant_CEC_bug Mutant_WritableInitRAM_kind Mutant_BMCPrefixErase_bmc Mutant_HierChildAssume_bmc; do \
+	@set -e; for f in Mutant_SkidBuffer32_bug_bmc Mutant_DualSkidTop_hier_bmc Mutant_ContractGate_noassume_bmc Mutant_ContractBreakNext_comp_kind Mutant_ContractBreakAtReset_comp_base Mutant_AXI4Bridge_bug_bmc Mutant_AXI4BurstDMA_bug_bmc Mutant_UARTTx_bug_bmc Mutant_CacheStoreWithoutWrite Mutant_AsyncFIFO_DupRead_bmc Mutant_CEC_bug Mutant_WritableInitRAM_kind Mutant_BMCPrefixErase_bmc Mutant_HierChildAssume_bmc; do \
 	  out=$$(z3 gen/$$f.smt2 2>&1); rc=$$?; \
 	  first=$$(printf '%s\n' "$$out" | head -n 1); \
 	  echo "  [NEG] z3 gen/$$f.smt2 -> $$first (rc=$$rc, bug caught!)"; \
 	  if [ $$rc -ne 0 ] || [ "$$first" != "sat" ]; then echo "[FAIL] Mutant $$f returned rc=$$rc out='$$out' (expected sat — soundness/vacuity risk!)"; exit 1; fi; \
 	done
-	@echo "=== ALL 39 UNSAT + 2 HCOVER + 4 SPACER IC3 + 14 MUTANTS/ADVERSARIAL PROBES PASSED (FAIL-CLOSED)! ==="
+	@echo "=== ALL 47 UNSAT + 3 HCOVER + 4 SPACER IC3 + 15 MUTANTS/ADVERSARIAL PROBES PASSED (FAIL-CLOSED)! ==="
 
 lec: firtool
 	@echo "=== Exhaustive Non-Vacuous Backend LEC (Yosys Pure I/O Miter SAT: Direct SV === CIRCT firtool SV!) ==="
-	@set -e; for d in PipelinedMAC4 GuardedFIFO4 SkidBuffer32 RRArbiter4 SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AXISSkid32 AXISWidthUp32to64 AXI4Crossbar2x2 UARTTx SPIMaster DirectMappedCache16 AsyncFIFO4 DualSkidTop ContractGate LookupROM64; do \
+	@set -e; for d in PipelinedMAC4 GuardedFIFO4 GuardedFIFO8 GuardedFIFO16 SkidBuffer32 SkidBuffer64 RRArbiter4 SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AXISSkid32 AXISWidthUp32to64 AXI4Crossbar2x2 UARTTx SPIMaster DirectMappedCache16 AsyncFIFO4 DualSkidTop ContractGate LookupROM64 ULX3SDemoSoC; do \
 	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; prep -top $$d; memory_map; flatten; rename $$d gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/$${d}_firtool.sv; prep -top $$d; memory_map; flatten; rename $$d gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter"; \
 	  echo "  [LEC PASS] Direct gen/$$d.sv === CIRCT gen/$${d}_firtool.sv (8-cycle pure I/O miter SAT proved!)"; \
 	done
@@ -104,8 +104,9 @@ lec: firtool
 	done
 	@echo "=== Non-Vacuity LEC Mutant Test (1-bit inverted output MUST fail sat -verify!) ==="
 	@sed 's/assign out_valid = /assign out_valid = ~/' gen/SkidBuffer32.sv > gen/SkidBuffer32_mutant.sv
-	@if yosys -q -p "read_verilog -sv -DSYNTHESIS gen/SkidBuffer32_mutant.sv; prep -top SkidBuffer32; memory_map; flatten; rename SkidBuffer32 gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/SkidBuffer32_firtool.sv; prep -top SkidBuffer32; memory_map; flatten; rename SkidBuffer32 gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter" 2>/dev/null; then \
-	  echo "[FAIL] Mutant LEC unexpectedly passed!"; exit 1; \
+	@out=$$(yosys -q -p "read_verilog -sv -DSYNTHESIS gen/SkidBuffer32_mutant.sv; prep -top SkidBuffer32; memory_map; flatten; rename SkidBuffer32 gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/SkidBuffer32_firtool.sv; prep -top SkidBuffer32; memory_map; flatten; rename SkidBuffer32 gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter" 2>&1); rc=$$?; \
+	if [ $$rc -eq 0 ] || ! printf '%s\n' "$$out" | grep -q "Called with -verify and proof did fail"; then \
+	  echo "[FAIL] Mutant LEC did not produce expected SAT proof failure (rc=$$rc): $$out"; exit 1; \
 	else \
 	  echo "  [LEC NEG PASS] Mutant SkidBuffer32_mutant.sv REJECTED by Yosys pure I/O miter SAT!"; \
 	fi
@@ -136,29 +137,14 @@ arcilator: gen
 audit: build
 	@set -e; out=$$(lake env lean LambdaHDL/Proofs/Audit.lean 2>&1); \
 	printf '%s\n' "$$out"; \
-	if printf '%s\n' "$$out" | grep -qE "sorryAx|bv_decide|ofReduceBool|trustCompiler"; then \
-	  echo "[FAIL] Audit detected forbidden axiom (sorryAx / bv_decide / ofReduceBool / trustCompiler)!"; exit 1; \
-	fi; \
-	count=$$(printf '%s\n' "$$out" | grep -c "depends on axioms\|does not depend on any axioms"); \
-	echo "=== AXIOM AUDIT PASS: $$count theorems verified with PURE Lean kernel axioms ONLY! ==="
+	printf '%s\n' "$$out" | python3 scripts/check_axioms.py
 
 yosys: firtool
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/SyncBRAM256.sv; synth_xilinx -top SyncBRAM256 -family xc7; stat" | awk '/=== SyncBRAM256 ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/Sync2R1W256.sv; synth_xilinx -top Sync2R1W256 -family xc7; stat" | awk '/=== Sync2R1W256 ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/ByteMaskBRAM256.sv; synth_xilinx -top ByteMaskBRAM256 -family xc7; stat" | awk '/=== ByteMaskBRAM256 ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/LookupROM64.sv; synth_xilinx -top LookupROM64 -family xc7; stat" | awk '/=== LookupROM64 ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/AsyncFIFO4DualClk.sv; synth_xilinx -top AsyncFIFO4DualClk -family xc7; stat" | awk '/=== AsyncFIFO4DualClk ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/DualCoreTop_firtool.sv; synth_xilinx -top DualCoreTop -family xc7; stat" | awk '/=== DualCoreTop ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/SkidBuffer32.sv; synth_xilinx -top SkidBuffer32 -family xc7; stat" | awk '/=== SkidBuffer32 ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/SplitToAXI4Bridge.sv; synth_xilinx -top SplitToAXI4Bridge -family xc7; stat" | awk '/=== SplitToAXI4Bridge ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/AXI4LiteCSR.sv; synth_xilinx -top AXI4LiteCSR -family xc7; stat" | awk '/=== AXI4LiteCSR ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/AXI4Mux4.sv; synth_xilinx -top AXI4Mux4 -family xc7; stat" | awk '/=== AXI4Mux4 ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/AXI4BurstDMA.sv; synth_xilinx -top AXI4BurstDMA -family xc7; stat" | awk '/=== AXI4BurstDMA ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/AXI4Crossbar2x2.sv; synth_xilinx -top AXI4Crossbar2x2 -family xc7; stat" | awk '/=== AXI4Crossbar2x2 ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/AXISWidthUp32to64.sv; synth_xilinx -top AXISWidthUp32to64 -family xc7; stat" | awk '/=== AXISWidthUp32to64 ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/UARTTx.sv; synth_xilinx -top UARTTx -family xc7; stat" | awk '/=== UARTTx ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/SPIMaster.sv; synth_xilinx -top SPIMaster -family xc7; stat" | awk '/=== SPIMaster ===/,/Estimated number/'
-	yosys -p "read_verilog -sv -DSYNTHESIS gen/DirectMappedCache16.sv; synth_xilinx -top DirectMappedCache16 -family xc7; stat" | awk '/=== DirectMappedCache16 ===/,/Estimated number/'
+	@set -e; for pair in SyncBRAM256:gen/SyncBRAM256.sv Sync2R1W256:gen/Sync2R1W256.sv ByteMaskBRAM256:gen/ByteMaskBRAM256.sv LookupROM64:gen/LookupROM64.sv AsyncFIFO4DualClk:gen/AsyncFIFO4DualClk.sv DualCoreTop:gen/DualCoreTop_firtool.sv SkidBuffer32:gen/SkidBuffer32.sv SplitToAXI4Bridge:gen/SplitToAXI4Bridge.sv AXI4LiteCSR:gen/AXI4LiteCSR.sv AXI4Mux4:gen/AXI4Mux4.sv AXI4BurstDMA:gen/AXI4BurstDMA.sv AXI4Crossbar2x2:gen/AXI4Crossbar2x2.sv AXISWidthUp32to64:gen/AXISWidthUp32to64.sv UARTTx:gen/UARTTx.sv SPIMaster:gen/SPIMaster.sv DirectMappedCache16:gen/DirectMappedCache16.sv; do \
+	  top=$${pair%%:*}; sv=$${pair#*:}; \
+	  yosys -p "read_verilog -sv -DSYNTHESIS $$sv; synth_xilinx -top $$top -family xc7; stat" > gen/$${top}_xc7.log; \
+	  awk "/=== $$top ===/,/Estimated number/" gen/$${top}_xc7.log; \
+	done
 
 pnr: gen
 	@echo "=== Post-Synthesis Gate-Level LEC (RTL === Yosys synth_ecp5 Gate Netlist) & Real Lattice ECP5-85F P&R ==="
@@ -166,11 +152,24 @@ pnr: gen
 	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; synth_ecp5 -top $$d -json gen/$${d}_ecp5.json; write_verilog -noattr gen/$${d}_ecp5_gates.v"; \
 	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; prep -top $$d; memory_map; flatten; rename $$d gold; design -stash gold; read_verilog +/ecp5/cells_sim.v; read_verilog gen/$${d}_ecp5_gates.v; hierarchy -top $$d; proc; memory_map; flatten; opt; rename $$d gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -prove-skip 1 -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter"; \
 	  echo "  [GATE-LEC PASS] RTL gen/$$d.sv === Post-synth_ecp5 Gate Netlist gen/$${d}_ecp5_gates.v (8-cycle SAT miter!)"; \
-	  nextpnr-ecp5 --85k --package CABGA381 --json gen/$${d}_ecp5.json --out-of-context --freq 100 2>&1 | grep -E "Max frequency for clock|TRELLIS_COMB|TRELLIS_FF|DP16KD" | sed "s/^/  [$$d] /"; \
+	  nextpnr-ecp5 --85k --package CABGA381 --json gen/$${d}_ecp5.json --out-of-context --freq 100 --seed 1 > gen/$${d}_pnr.log 2>&1; \
+	  grep -E "Max frequency for clock|TRELLIS_COMB|TRELLIS_FF|DP16KD" gen/$${d}_pnr.log | sed "s/^/  [$$d] /"; \
 	done
 
 ai_loop: firtool lec
 	@python3 scripts/ppa_search.py
+
+bitstream: gen
+	@echo "=== Real Flashable Lattice ECP5-85F FPGA Bitstream (ULX3SDemoSoC: DirectMappedCache16 + UARTTx115200) ==="
+	yosys -q -p "read_verilog -sv -DSYNTHESIS gen/ULX3SDemoSoC.sv; synth_ecp5 -top ULX3SDemoSoC -json gen/ULX3SDemoSoC_ecp5.json; write_verilog -noattr gen/ULX3SDemoSoC_ecp5_gates.v"
+	yosys -q -p "read_verilog -sv -DSYNTHESIS gen/ULX3SDemoSoC.sv; prep -top ULX3SDemoSoC; memory_map; flatten; rename ULX3SDemoSoC gold; design -stash gold; read_verilog +/ecp5/cells_sim.v; read_verilog gen/ULX3SDemoSoC_ecp5_gates.v; hierarchy -top ULX3SDemoSoC; proc; memory_map; flatten; opt; rename ULX3SDemoSoC gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -prove-skip 1 -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter"
+	@echo "  [GATE-LEC PASS] RTL gen/ULX3SDemoSoC.sv === Post-synth_ecp5 Gate Netlist gen/ULX3SDemoSoC_ecp5_gates.v (8-cycle SAT miter!)"
+	nextpnr-ecp5 --85k --package CABGA381 --json gen/ULX3SDemoSoC_ecp5.json --lpf scripts/ulx3s_85f.lpf --textcfg gen/ULX3SDemoSoC.config --freq 25 --seed 1 > gen/ULX3SDemoSoC_pnr.log 2>&1
+	@grep -E "Max frequency for clock|TRELLIS_COMB|TRELLIS_FF|DP16KD|TRELLIS_IO|Info: Program finished" gen/ULX3SDemoSoC_pnr.log
+	ecppack --compress gen/ULX3SDemoSoC.config gen/ULX3SDemoSoC.bit
+	@test -s gen/ULX3SDemoSoC.bit
+	@ls -lh gen/ULX3SDemoSoC.bit
+	@echo "=== BITSTREAM PASS: Flashable ULX3S ECP5-85F bitstream emitted at gen/ULX3SDemoSoC.bit ==="
 
 clean:
 	rm -rf gen sim/obj_*

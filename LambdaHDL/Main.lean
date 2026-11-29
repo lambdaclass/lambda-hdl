@@ -7,6 +7,8 @@ import LambdaHDL.Core.Check
 import LambdaHDL.StdLib
 import LambdaHDL.Examples.Showcase
 import LambdaHDL.Examples.CacheRefinement
+import LambdaHDL.Examples.AsyncFIFORefinement
+import LambdaHDL.Examples.ULX3STop
 
 /-!
 # LambdaHDL v0.2 Hardware Generator & Reference Oracle (`lambda-hdl-gen`)
@@ -577,6 +579,10 @@ def main : IO Unit := do
   | .ok () => throw <| IO.userError "[lambda-hdl-gen] Static CDC checker FAILED to reject illegal cross-domain wire!"
   | .error err => IO.println s!"[lambda-hdl-gen] [CDC NEG PASS] Rejected illegal CDC crossing: {err}"
 
+  -- v0.17: Parameterized microarchitectural family for multi-seed AI PPA Pareto sweeps
+  let fifo8Mod   := guardedFIFO "GuardedFIFO8" 3 32
+  let fifo16Mod  := guardedFIFO "GuardedFIFO16" 4 32
+  let skid64Mod  := skidBuffer "SkidBuffer64" (.bv 64)
   for d in [LambdaHDL.Protocols.AXI4.splitToAXI4BridgeDesign,
             LambdaHDL.Protocols.AXI4Lite.gpuAXI4LiteCSRDesign,
             LambdaHDL.Protocols.AXI4Mux4.axi4Mux4Design,
@@ -586,13 +592,23 @@ def main : IO Unit := do
             LambdaHDL.Protocols.AXI4Crossbar.axi4Crossbar2x2Design,
             LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4Design,
             LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4DualClkDesign,
-            autoPipedDesign] do
+            autoPipedDesign,
+            { top := "GuardedFIFO8",  modules := [fifo8Mod] },
+            { top := "GuardedFIFO16", modules := [fifo16Mod] },
+            { top := "SkidBuffer64",  modules := [skid64Mod] },
+            LambdaHDL.Examples.ULX3STop.ulx3sDemoSoCDesign] do
     match LambdaHDL.Check.checkDesign d with
     | .error err =>
       throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for {d.top}: {err}"
     | .ok () => pure ()
     IO.FS.writeFile (outDir / s!"{d.top}.fir") (LambdaHDL.Backend.FIRRTL.emitDesign d)
     IO.FS.writeFile (outDir / s!"{d.top}.sv")  (LambdaHDL.Backend.Verilog.emitDesign d)
+  IO.FS.writeFile (outDir / "GuardedFIFO8_bmc.smt2")   (LambdaHDL.Backend.SMT2.emitBMC fifo8Mod 16)
+  IO.FS.writeFile (outDir / "GuardedFIFO8_kind.smt2")  (LambdaHDL.Backend.SMT2.emitKInductionStep fifo8Mod 2)
+  IO.FS.writeFile (outDir / "GuardedFIFO16_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC fifo16Mod 16)
+  IO.FS.writeFile (outDir / "GuardedFIFO16_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep fifo16Mod 2)
+  IO.FS.writeFile (outDir / "SkidBuffer64_bmc.smt2")   (LambdaHDL.Backend.SMT2.emitBMC skid64Mod 16)
+  IO.FS.writeFile (outDir / "SkidBuffer64_kind.smt2")  (LambdaHDL.Backend.SMT2.emitKInductionStep skid64Mod 2)
   IO.println s!"[lambda-hdl-gen] AutoPipeline partitioned CombMACChain -> {autoPipedMod.name} (latency={apLat} cycles, regs={autoPipedMod.regs.length})"
 
   -- Auto-generate C header for AXI4-Lite GPU CSRs (zero RTL/SW address drift!)
@@ -975,6 +991,27 @@ def main : IO Unit := do
   IO.FS.writeFile (outDir / "Sim_WideProbe.hpp")
     (LambdaHDL.Backend.CppSim.emitDesign { top := "WideProbe", modules := [wideProbeMod] })
 
-  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + gpu_soc_csr.h + full v0.15 fail-closed SMT2 suite!"
+  -- 10. Formal UNBOUNDED Dual-Clock `AsyncFIFO4DualClk` Queue-Refinement under arbitrary symbolic `tick_wr`/`tick_rd` interleavings!
+  let ulxOuts := runDesign LambdaHDL.Examples.ULX3STop.ulx3sDemoSoCDesign (List.replicate 20 HEnv.empty)
+  let ulxLastLed := ((ulxOuts.getLastD HEnv.empty).lookup (.bv 8) "led").toNat
+  -- Expect led[7:4]=0xA (low nibble of 0xCAFE005A), led[2]=1 (cache hit), led[1]=1 (BIST pass) -> (ulxLastLed & 0xF6) == 0xA6!
+  if (ulxLastLed &&& 0xF6) != 0xA6 then
+    throw <| IO.userError s!"[lambda-hdl-gen] ULX3SDemoSoC on-board BIST FAILED: led=0x{Nat.toDigits 16 ulxLastLed |> String.ofList}, expected (led & 0xF6) == 0xA6!"
+  IO.println s!"[lambda-hdl-gen] [ULX3S BIST PASS] ULX3SDemoSoC verified DirectMappedCache16 write->hit readback 0xCAFE005A (led=0x{Nat.toDigits 16 ulxLastLed |> String.ofList})"
+  let asyncRefMod := LambdaHDL.Examples.AsyncFIFORefinement.proofHarness
+    (LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4DualClk "AsyncFIFO4DualClk" 32) 32
+  match LambdaHDL.Check.checkModule asyncRefMod with
+  | .error e => throw <| IO.userError s!"[lambda-hdl-gen] AsyncFIFO4DualClk refinement harness check failed: {e}"
+  | .ok () => pure ()
+  IO.FS.writeFile (outDir / "AsyncFIFO4DualClk_queue_base.smt2")
+    (LambdaHDL.Backend.SMT2.emitBMC asyncRefMod 4)
+  IO.FS.writeFile (outDir / "AsyncFIFO4DualClk_queue_kind.smt2")
+    (LambdaHDL.Backend.SMT2.emitKInductionStep asyncRefMod 1)
+  IO.FS.writeFile (outDir / "AsyncFIFO4DualClk_cover_2pops.smt2")
+    (LambdaHDL.Backend.SMT2.emitCoverBMC asyncRefMod "cover_async_two_pops" 14)
+  IO.FS.writeFile (outDir / "Mutant_AsyncFIFO_DupRead_bmc.smt2")
+    (LambdaHDL.Backend.SMT2.emitBMC (LambdaHDL.Examples.AsyncFIFORefinement.dupReadBugMutant 32) 10)
+
+  IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + gpu_soc_csr.h + full v0.17 fail-closed SMT2 suite!"
   IO.println (LambdaHDL.Estimate.reportPPA mux4Mod 4)
   IO.println (LambdaHDL.Schedule.reportSchedule mux4Mod)

@@ -2,6 +2,31 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [0.17.0] — 2026-11-29 (Unbounded Dual-Clock `AsyncFIFO4DualClk` Queue-Refinement Proof, Whole-Module `stepModule_cseOutputs_eq`, Parameterized Multi-Seed AI PPA Sweep, & Flashable ULX3S Lattice ECP5-85F FPGA Bitstream)
+
+### Added
+- **Formal Unbounded ($\forall t \ge 0$) Dual-Clock `AsyncFIFO4DualClk` Queue-Refinement Proof** ([AsyncFIFORefinement.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Examples/AsyncFIFORefinement.lean), [Makefile](file:///home/unbalancedparen/projects/lambda-hdl/Makefile)):
+  - Proves full 32-bit `AsyncFIFO4DualClk` against an independent 4-entry reference FIFO queue under **ARBITRARY symbolic `tick_wr` / `tick_rd` clock-edge interleavings** (including simultaneous coincident edges `(1, 1)`) via exact 6-bit Gray-pointer lag monotonicity & read-domain prefetch 1-induction (`AsyncFIFO4DualClk_queue_base` `unsat` in 11ms, `AsyncFIFO4DualClk_queue_kind` `unsat` in 125ms).
+  - Non-vacuity verified with `HCover` reachability (`AsyncFIFO4DualClk_cover_2pops` `sat` proving $\ge 2$ consecutive accepted pops) and a deliberate duplicate-read bug mutant (`Mutant_AsyncFIFO_DupRead_bmc` `sat` in 68ms, catching the pre-fix missing-prefetch bug).
+- **Whole-Module Output DAG CSE Soundness Proof (`stepModule_cseOutputs_eq`) & Strict Axiom Allowlist Gate** ([DCE.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/DCE.lean), [DAG.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Core/DAG.lean), [Audit.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Proofs/Audit.lean), [check_axioms.py](file:///home/unbalancedparen/projects/lambda-hdl/scripts/check_axioms.py)):
+  - Proved `LambdaHDL.DCE.stepModule_cseOutputs_eq` with zero `sorry` and pure Lean kernel axioms (`[propext, Quot.sound]`), bringing the audited pure-kernel suite to **70 theorems** enforced by a strict allowlist (`{propext, Classical.choice, Quot.sound}` ONLY).
+- **Parameterized Microarchitectural Sweep & Reproducible Multi-Seed AI PPA Loop (`make ai_loop`)** ([Showcase.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Examples/Showcase.lean), [eval_design.py](file:///home/unbalancedparen/projects/lambda-hdl/scripts/eval_design.py), [ppa_search.py](file:///home/unbalancedparen/projects/lambda-hdl/scripts/ppa_search.py)):
+  - Added generic parameterized `guardedFIFO` (`GuardedFIFO4/8/16`) and `SkidBuffer64` with full Z3 BMC + Unbounded $k$-Induction, Yosys RTL LEC, and Post-Synthesis ECP5 Gate-Level LEC.
+  - Upgraded `eval_design.py` & `ppa_search.py` to log exact toolchain provenance (`Yosys 0.71`, `nextpnr-ecp5 0.11.1`, `CIRCT firtool-1.163.0`, `Z3 5.4.1`, `ecppack`), run multi-seed P&R (`--seed 1,2,3`, reporting `min`/`median`/`max` Fmax + full `clk-to-q + logic + routing + setup` breakdown), map critical-path cells back to Lean signals, fail closed when SMT2 proofs are missing, and isolate mutant synthesis artifacts.
+  - Live 9-design verified sweep + 1 rejected mutant (`gen/ai_loop_pareto.json`):
+    - **FIFO depth scaling**: `GuardedFIFO4` (**326.26 MHz** med, 190 LUTs, 137 FFs) → `GuardedFIFO8` (**222.77 MHz** med, 225 LUTs, 269 FFs) → `GuardedFIFO16` (**211.24 MHz** med, 738 LUTs, 529 FFs).
+    - **SkidBuffer width scaling**: `SkidBuffer32` (**373.97 MHz** med, 70 LUTs, 66 FFs) → `SkidBuffer64` (**331.02 MHz** med, 134 LUTs, 130 FFs).
+- **Real Flashable Lattice ECP5-85F FPGA Bitstream (`make bitstream`)** ([ULX3STop.lean](file:///home/unbalancedparen/projects/lambda-hdl/LambdaHDL/Examples/ULX3STop.lean), [ulx3s_85f.lpf](file:///home/unbalancedparen/projects/lambda-hdl/scripts/ulx3s_85f.lpf), [flake.nix](file:///home/unbalancedparen/projects/lambda-hdl/flake.nix)):
+  - Added Project Trellis (`trellis` / `ecppack`) to `flake.nix` and built pure Lean 4 `ULX3SDemoSoC` instantiating verified `DirectMappedCache16` + 115200-baud `UARTTx115200` with non-zero-tag (`0x1233`) write→hit-readback BIST, 8 LEDs, FTDI UART, and `wifi_gpio0` strapping.
+  - Verified end-to-end: Lean BIST (`led=0xa6`) + Yosys RTL LEC + Post-Synthesis ECP5 Gate-Level LEC + real ULX3S-85F pin-constrained P&R (**183.96 MHz** post-route Fmax, PASS @ 25 MHz, 293 LUTs, 152 FFs, 12 `TRELLIS_IO`) → **`ecppack --compress` emitting flashable 278 KB `gen/ULX3SDemoSoC.bit`**!
+- **Adversarial Audit Hardening**: Eliminated pipeline exit-code swallowing in `Makefile` (`yosys`, `pnr`, `verilator`), required exact SAT proof-failure match on the LEC mutant check, and updated CI (`.github/workflows/ci.yml`) to run `make all yosys pnr ai_loop bitstream`.
+
+### Verified
+- **70 Zero-`sorry` Lean 4 Theorems** verified under strict pure-kernel allowlist (`scripts/check_axioms.py`).
+- **69 Fail-Closed Z3 SMT2 Runs (`rc=0`)**: **47 `unsat`** + **3 `HCover` `sat`** + **4 Spacer IC3 `sat`** + **15 Mutants/Adversarial Probes caught**.
+- **25/25 RTL Backend LEC** + **10/10 Post-Synthesis ECP5 Gate-Level LEC** (incl. `ULX3SDemoSoC`) + **2/2 Cold-Reset Uninitialized-BRAM Proofs** + **1/1 LEC Mutant Rejected** + **Flashable 278 KB ECP5-85F `.bit` bitstream**.
+- **100% Compatible with `lambda-gpu`** (`make proofs gen verilator cec bmc lec` + 32-run variable-latency 4×4 GEMM refinement).
+
 ## [0.16.0] — 2026-11-28 (Post-Synthesis ECP5 Gate-Level LEC, Memory-Aware `stepModule_dce_eq`, DAG CSE Module Proofs, & Closed-Loop JSON AI Hardware Synthesis Evaluator)
 
 ### Added

@@ -295,11 +295,11 @@ private def isTrivial : {t : HType} → HExpr t → Bool
   | _, .ref _ _   => true
   | _, _          => false
 
-private structure CSEState where
+structure CSEState where
   nextId : Nat := 0
   wires  : List WireDecl := []
 
-private abbrev CSEM := StateM CSEState
+abbrev CSEM := StateM CSEState
 
 /-- Collision-free wire interning: searches existing hoisted wires using verified `structEq`! -/
 private def intern {t : HType} (e : HExpr t) : CSEM (HExpr t) := fun st =>
@@ -417,18 +417,18 @@ theorem eval_setVal_of_not_mem (env : HEnv) {t1 t2 : HType} (nm : String) (v : t
 /-- Predicate characterizing internal DAG CSE wire names (`"_cse_" ++ tail`). -/
 def hasCsePrefix (nm : String) : Prop := ∃ tail : String, nm = "_cse_" ++ tail
 
-private def safeRef (ws : List WireDecl) (nm : String) : Prop :=
+def safeRef (ws : List WireDecl) (nm : String) : Prop :=
   (¬hasCsePrefix nm) ∨ (∃ w ∈ ws, w.name = nm)
 
-private def exprSafe (ws : List WireDecl) {t : HType} (e : HExpr t) : Prop :=
+def exprSafe (ws : List WireDecl) {t : HType} (e : HExpr t) : Prop :=
   ∀ p ∈ e.freeRefs, safeRef ws p.1
 
-private def stateGood (baseEnv : HEnv) (st : CSEState) : Prop :=
+def stateGood (baseEnv : HEnv) (st : CSEState) : Prop :=
   (∀ w ∈ st.wires, hasCsePrefix w.name) ∧
   (∀ w ∈ st.wires, exprSafe st.wires w.expr) ∧
   (∀ w ∈ st.wires, (evalWires baseEnv st.wires).lookup w.ty w.name = w.expr.eval (evalWires baseEnv st.wires))
 
-private def stateExt (st1 st2 : CSEState) : Prop :=
+def stateExt (st1 st2 : CSEState) : Prop :=
   ∃ extra : List WireDecl,
     st2.wires = st1.wires ++ extra ∧
     (∀ w ∈ extra, hasCsePrefix w.name ∧ ∀ w0 ∈ st1.wires, w0.name ≠ w.name)
