@@ -130,6 +130,10 @@ def axi4BurstDMA (modName : String := "AXI4BurstDMA") : HModule :=
       "AXI4BurstDMA violation: non-zero beat counter while idle"
     assertProp "burst_no_ar_after_sent" (~~~(arValidR.val &&& arSentR.val))
       "AXI4BurstDMA violation: ARVALID and ar_sent_r simultaneously high"
+    coverProp "cover_burst_ar_stall" (prevArHold.val &&& arValidR.val)
+      "AR held under backpressure (antecedent of the stability monitors)"
+    coverProp "cover_burst_last_beat" rBeatLast
+      "The 4th beat of a burst completes the tile"
 
     -- Outputs
     output "cmd_ready"      cmdReady

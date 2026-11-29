@@ -104,6 +104,10 @@ def asyncFIFO4 (modName : String := "AsyncFIFO4") (dataW : Nat := 32) : HModule 
       "AsyncFIFO4 overflow: occupancy exceeded depth 4!"
     assertProp "async_fifo_no_underflow" (~~~(rdFire &&& (occR.val === .litBV 0#3)))
       "AsyncFIFO4 underflow: popped while empty!"
+    coverProp "cover_async_fifo_full" (occR.val === .litBV 4#3)
+      "FIFO reaches full occupancy"
+    coverProp "cover_async_fifo_pop" rdFire
+      "A word crosses the synchronizers and is popped"
 
     output "wr_ready" wrReady
     output "rd_valid" rdValid

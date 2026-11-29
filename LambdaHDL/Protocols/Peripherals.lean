@@ -72,6 +72,8 @@ def uartTx (modName : String := "UARTTx") (clksPerBit : Nat := 4) : HModule :=
       "UARTTx violation: bit_idx exceeded 9"
     assertProp "uart_baud_bounded" (HExpr.bvUlt baudR.val (.litBV (BitVec.ofNat 16 cpb)))
       "UARTTx violation: baud counter exceeded clksPerBit - 1"
+    coverProp "cover_uart_stop_bit_done" (busyR.val &&& baudTick &&& lastBit)
+      "A full 8N1 frame finishes its stop bit"
 
     output "tx_ready" txReady
     output "tx_busy"  busyR.val
@@ -146,6 +148,10 @@ def spiMaster (modName : String := "SPIMaster") (halfPeriod : Nat := 2) : HModul
       "SPIMaster violation: SCLK must idle LOW in CPOL=0"
     assertProp "spi_bits_bounded"   (HExpr.bvUle bitsRemR.val (.litBV 8#4))
       "SPIMaster violation: bits_rem exceeded 8"
+    coverProp "cover_spi_byte_done" rxValidR.val
+      "An 8-bit SPI transfer completes"
+    coverProp "cover_spi_mid_transfer" (busyR.val &&& sclkR.val &&& (bitsRemR.val === .litBV 4#4))
+      "SCLK high in the middle of a transfer"
 
     output "sclk"     sclkOut
     output "mosi"     mosiW

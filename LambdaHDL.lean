@@ -37,6 +37,7 @@ import LambdaHDL.Backend.SMT2
 import LambdaHDL.Backend.XDC
 import LambdaHDL.Examples.Showcase
 import LambdaHDL.Examples.AsyncFIFORefinement
+import LambdaHDL.Examples.AXIFunctional
 import LambdaHDL.Examples.ULX3STop
 import LambdaHDL.Examples.TinyTapeout
 import LambdaHDL.Examples.WideMulPipe
