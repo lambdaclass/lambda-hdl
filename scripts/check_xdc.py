@@ -108,6 +108,8 @@ def main():
                 sys.exit(f"[FAIL] {ctx}: missing/negative delay value")
         if cmd == "set_max_delay" and "-datapath_only" in toks and "-from" not in toks:
             sys.exit(f"[FAIL] {ctx}: -datapath_only requires -from")
+        if cmd == "set_bus_skew" and "[get_clocks" in line:
+            sys.exit(f"[FAIL] {ctx}: set_bus_skew does not accept clock objects (Vivado Constraints 18-611); use cell/port queries")
         if cmd == "set_property" and toks[1:3] != ["ASYNC_REG", "TRUE"]:
             sys.exit(f"[FAIL] {ctx}: unexpected set_property {toks[1:3]}")
     for c, n in expects.items():

@@ -16,9 +16,11 @@ CDC-structure-aware emitter `emitXDCTiming`:
    capture* flops; later stages (fed from the same domain) only get `ASYNC_REG`.
 3. `CDCStyle.maxDelay` (default, Xilinx XPM-CDC style, safe for Gray-coded multi-bit buses):
    `set_max_delay -datapath_only <src period>` from the source clock to each first-stage flop
-   plus `set_bus_skew` for multi-bit captures. `set_clock_groups -asynchronous` is emitted only
-   for domain pairs with **no** synchronized crossing, because Vivado gives clock groups /
-   false paths precedence over `set_max_delay` (they would silently erase the bound).
+   plus `set_bus_skew` from the IR-derived source register/port objects (never `[get_clocks ...]`,
+   which Vivado rejects with `CRITICAL WARNING [Constraints 18-611]`) for multi-bit captures.
+   `set_clock_groups -asynchronous` is emitted only for domain pairs with **no** synchronized
+   crossing, because Vivado gives clock groups / false paths precedence over `set_max_delay`
+   (they would silently erase the bound).
    Completeness relies on `Check.checkCDC`: every cross-domain read goes through a
    `cdcSyncRule` into `cdcSyncReg`s, so these constraints cover every inter-domain path.
 4. `CDCStyle.asyncGroups`: classic `set_clock_groups -asynchronous` over all domains plus
@@ -27,9 +29,9 @@ CDC-structure-aware emitter `emitXDCTiming`:
    to the clock of the port's **declared domain** (`PortDecl.domain` / `OutAssign.domain`).
 
 `scripts/check_xdc.py` lints the result fail-closed (known commands/flags, balanced brackets,
-every referenced clock created, every referenced port present in the generated `.sv`). The
-output has **not** been run through Vivado in CI (no Vivado available); cell patterns assume
-Vivado's default `<reg>_reg[<bit>]` flop naming.
+every referenced clock created, every referenced port present in the generated `.sv`, and no
+clock objects passed to `set_bus_skew`). Cell patterns assume Vivado's default `<reg>_reg[<bit>]`
+flop naming, verified against Vivado 2025.2 on UltraScale+ (VU47P).
 -/
 
 namespace LambdaHDL.Backend.XDC
@@ -79,7 +81,48 @@ structure SyncCapture where
   dstDom   : String
   /-- Source domains read by the capturing update (empty = later synchronizer stage). -/
   srcDoms  : List String
+  /-- Direct signal names referenced by the capturing update (for resolving source cells). -/
+  srcRefs  : List String
   deriving Repr
+
+/-- Resolve signal references transitively through combinational wires to the underlying
+    sequential cells (registers / memories) and input ports belonging to `dom`. -/
+def resolveDomSources (m : HModule) (dom : String) (refs : List String) :
+    List String × List (String × HType) :=
+  let rec go (fuel : Nat) (todo : List String) (seen : List String)
+      (regs : List String) (ports : List (String × HType)) :
+      List String × List (String × HType) :=
+    match fuel, todo with
+    | 0, _ | _, [] => (regs.eraseDups, ports.eraseDups)
+    | fuel + 1, n :: rest =>
+      if seen.contains n then go fuel rest seen regs ports
+      else
+        let seen' := n :: seen
+        if let some w := m.wires.find? (·.name == n) then
+          if (m.findDomain w.domain).name == dom then
+            go fuel (w.expr.freeRefs.map Prod.fst ++ rest) seen' regs ports
+          else
+            go fuel rest seen' regs ports
+        else if let some r := m.regs.find? (·.name == n) then
+          if (m.findDomain r.domain).name == dom then
+            go fuel rest seen' (regs ++ [r.name]) ports
+          else
+            go fuel rest seen' regs ports
+        else if let some mem := m.mems.find? (fun mem =>
+            n == mem.name ++ "_rdata" ||
+            mem.extraReads.any (fun rp => n == s!"{mem.name}_{rp.suffix}_rdata")) then
+          if (m.findDomain mem.domain).name == dom then
+            go fuel rest seen' (regs ++ [mem.name]) ports
+          else
+            go fuel rest seen' regs ports
+        else if let some p := m.inputs.find? (·.name == n) then
+          if (m.findDomain p.domain).name == dom then
+            go fuel rest seen' regs (ports ++ [(p.name, p.ty)])
+          else
+            go fuel rest seen' regs ports
+        else
+          go fuel rest seen' regs ports
+  go (m.wires.length + refs.length + 16) refs [] [] []
 
 /-- All `cdcSyncReg` captures performed by `cdcSyncRule`s, with their source domains. -/
 def syncCaptures (m : HModule) : List SyncCapture :=
@@ -89,15 +132,21 @@ def syncCaptures (m : HModule) : List SyncCapture :=
       match m.regs.find? (·.name == u.targetName) with
       | some rd =>
         if rd.cdcSync then
-          let srcs := ((u.freeRefs.map fun (n, _) => signalDomain m n).filter (· != dst)).eraseDups
-          some { reg := rd.name, width := rd.ty.width, dstDom := dst, srcDoms := srcs }
+          let refs := (u.freeRefs.map Prod.fst).eraseDups
+          let srcs := ((refs.map fun n => signalDomain m n).filter (· != dst)).eraseDups
+          some { reg := rd.name, width := rd.ty.width, dstDom := dst, srcDoms := srcs, srcRefs := refs }
         else none
       | none => none
 
+/-- Vivado flop-cell query for one or more LambdaHDL registers (default `<r>_reg[...]` naming). -/
+def regsCells (rs : List String) : String :=
+  let clauses := rs.flatMap fun r =>
+    let n := Verilog.svIdent r
+    [s!"NAME =~ \"*/{n}_reg*\"", s!"NAME =~ \"{n}_reg*\""]
+  s!"[get_cells -hierarchical -filter \{{String.intercalate " || " clauses}}]"
+
 /-- Vivado flop-cell query for LambdaHDL register `r` (default `<r>_reg[...]` naming). -/
-def regCells (r : String) : String :=
-  let n := Verilog.svIdent r
-  s!"[get_cells -hierarchical -filter \{NAME =~ \"*/{n}_reg*\" || NAME =~ \"{n}_reg*\"}]"
+def regCells (r : String) : String := regsCells [r]
 
 /-- Vivado port query for a LambdaHDL port of type `ty` (flattened `Vec` ports use `_i`). -/
 def portQuery (name : String) : HType → String
@@ -136,7 +185,17 @@ def emitXDCTiming (m : HModule) (cfg : TimingConfig := {}) : String := Id.run do
         let skew := min srcP (cfg.periodOf c.dstDom)
         ls := ls.push s!"set_max_delay -datapath_only -from [get_clocks \{{clkOf s}}] -to {regCells c.reg} {psToNs srcP}"
         if c.width > 1 then
-          ls := ls.push s!"set_bus_skew -from [get_clocks \{{clkOf s}}] -to {regCells c.reg} {psToNs skew}"
+          -- Vivado `set_bus_skew -from` only accepts cell/pin/port objects (Constraints 18-611).
+          let (srcRegs, srcPorts) := resolveDomSources m s c.srcRefs
+          if !srcRegs.isEmpty then
+            ls := ls.push s!"set_bus_skew -from {regsCells srcRegs} -to {regCells c.reg} {psToNs skew}"
+          else if let [(pn, pt)] := srcPorts then
+            ls := ls.push s!"set_bus_skew -from {portQuery (Verilog.svIdent pn) pt} -to {regCells c.reg} {psToNs skew}"
+          else if !srcPorts.isEmpty then
+            let pClauses := srcPorts.map fun (pn, _) => s!"NAME =~ \"{Verilog.svIdent pn}*\""
+            ls := ls.push s!"set_bus_skew -from [get_ports -filter \{{String.intercalate " || " pClauses}}] -to {regCells c.reg} {psToNs skew}"
+          else
+            ls := ls.push s!"set_bus_skew -from [all_registers -clock {clkOf s}] -to {regCells c.reg} {psToNs skew}"
       | .asyncGroups =>
         ls := ls.push s!"set_false_path -from [get_clocks \{{clkOf s}}] -to {regCells c.reg}"
   -- Asynchronous clock groups
