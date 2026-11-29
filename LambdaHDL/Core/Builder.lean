@@ -420,9 +420,9 @@ def coverProp (name : String) (cond : HExpr .bit) (msg : String) : ModuleM Unit 
     parameterized module instantiation in SystemVerilog). Returns a `SubModHandle`. -/
 def blackbox (instName moduleName : String) (inWires : List SubInputWire)
     (outPorts : List PortDecl) (params : List (String × String) := [])
-    (hasClock : Bool := true) : ModuleM SubModHandle := do
+    (hasClock : Bool := true) (clockPorts : List (String × String) := []) : ModuleM SubModHandle := do
   modify fun s => { s with blackboxes := s.blackboxes.push {
-    instName, moduleName, params, hasClock, inWires, outPorts } }
+    instName, moduleName, params, hasClock, inWires, outPorts, clockPorts } }
   return { instName, outPorts }
 
 /-- Declare a `ReadyValid` input stream (`<pfx>_valid`, `<pfx>_data` inputs).
