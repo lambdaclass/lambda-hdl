@@ -99,6 +99,8 @@ lec: firtool
 	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; prep -top $$d; opt; rename $$d gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/$${d}_firtool.sv; prep -top $$d; opt; rename $$d gate; design -copy-from gold -as gold gold; equiv_make gold gate equiv; prep -top equiv; equiv_simple -undef; equiv_induct -undef; equiv_status -assert"; \
 	  echo "  [LEC PROVED] $$d: Direct SV == firtool SV (yosys equiv_induct, unbounded)"; \
 	done
+	@echo "=== Unbounded multi-clock LEC (clocks are free inputs, arbitrary edge interleaving) ==="
+	@$(LEC) AsyncFIFO4DualClk gen/AsyncFIFO4DualClk.sv gen/AsyncFIFO4DualClk_firtool.sv --multiclock 2>/dev/null
 	@echo "=== Cold-reset property on DirectMappedCache16 (bounded, 4 cycles, arbitrary initial BRAM) ==="
 	@set -e; for sv in gen/DirectMappedCache16.sv gen/DirectMappedCache16_firtool.sv; do \
 	  yosys -q -p "read_verilog -sv -DSYNTHESIS $$sv; prep -top DirectMappedCache16; memory_map; flatten; sat -verify -seq 4 -set-at 1 reset 1 -set-at 2 reset 0 -set-at 3 reset 0 -set-at 4 reset 0 -set-at 2 cpu_req_valid 1 -set-at 2 cpu_req_we 0 -set mem_resp_valid 0 -prove-skip 1 -prove cpu_resp_hit 0 -prove cpu_resp_valid 0 DirectMappedCache16"; \
@@ -110,6 +112,14 @@ lec: firtool
 	@sed "s/assign out_data = out_data_r;/assign out_data = 32'bx;/" gen/SkidBuffer32.sv > gen/mutants/SkidBuffer32_xout.sv
 	@sed "s/out_valid_r <= 1'b0;/out_valid_r <= out_valid_r;/" gen/SkidBuffer32.sv > gen/mutants/SkidBuffer32_noreset.sv
 	@sed "s/((bit_idx_r) == (4'd9))/((bit_idx_r) == (4'd8))/" gen/UARTTx.sv > gen/mutants/UARTTx_shortframe.sv
+	@sed '0,/posedge rd_clk/s//posedge wr_clk/' gen/AsyncFIFO4DualClk.sv > gen/mutants/AsyncFIFO4DualClk_wrongclk.sv
+	@if cmp -s gen/mutants/AsyncFIFO4DualClk_wrongclk.sv gen/AsyncFIFO4DualClk.sv; then echo "[FAIL] wrong-clock mutant not injected"; exit 1; fi
+	@rc=0; out=$$($(LEC) AsyncFIFO4DualClk gen/AsyncFIFO4DualClk.sv gen/mutants/AsyncFIFO4DualClk_wrongclk.sv --multiclock 2>/dev/null) || rc=$$?; \
+	if [ $$rc -ne 1 ] || ! printf '%s' "$$out" | grep -q "counterexample at cycle"; then echo "[FAIL] wrong-clock mutant not rejected (rc=$$rc): $$out"; exit 1; fi; \
+	echo "  [LEC NEG PASS] gen/mutants/AsyncFIFO4DualClk_wrongclk.sv (read side on wr_clk) rejected: $$(printf '%s' "$$out" | grep -o 'counterexample at cycle [0-9]*')"
+	@rc=0; out=$$($(LEC) AsyncFIFO4DualClk gen/AsyncFIFO4DualClk.sv gen/mutants/AsyncFIFO4DualClk_wrongclk.sv 2>/dev/null) || rc=$$?; \
+	if [ $$rc -ne 2 ]; then echo "[FAIL] single-clock LEC on a 2-clock design did not refuse (rc=$$rc): $$out"; exit 1; fi; \
+	echo "  [LEC NEG PASS] single-clock mode refuses a 2-clock design (must use --multiclock)"
 	@set -e; for m in SkidBuffer32:gen/SkidBuffer32_mutant.sv SkidBuffer32:gen/mutants/SkidBuffer32_xout.sv \
 	    SkidBuffer32:gen/mutants/SkidBuffer32_noreset.sv UARTTx:gen/mutants/UARTTx_shortframe.sv; do \
 	  top=$${m%%:*}; f=$${m#*:}; \
