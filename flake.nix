@@ -40,23 +40,40 @@
               unpackPhase = "tar --zstd -xf $src";
               installPhase = "mkdir -p $out && cp -R lean-4.32.1-${asset.name}/. $out/";
             };
+
+          basePackages = with pkgs; [
+            leanRelease
+            circt       # firtool 1.163.0 + arcilator: industrial FIRRTL -> SV / LLVM-JIT
+            verilator
+            iverilog
+            yosys
+            nextpnr
+            trellis     # Project Trellis (`ecppack`) for flashable Lattice ECP5-85F `.bit` bitstreams!
+            z3          # SMT-LIB2 solver for live BMC & Unbounded k-Induction proofs!
+            clang
+            gcc
+            gnumake
+            git
+            # Python + cocotb 2.x for the Tiny Tapeout testbench (`make tt`), PyYAML for info.yaml checks
+            (python3.withPackages (ps: with ps; [ cocotb pytest pyyaml ]))
+          ];
+          # Open-source sky130 ASIC hardening (`nix develop .#asic --command make asic`). Kept out of
+          # the default shell so the main CI does not download OpenROAD / KLayout / Magic.
+          asicPackages = with pkgs; [
+            librelane   # LibreLane 3: wraps the OpenROAD / Yosys / Magic / Netgen / KLayout below
+            openroad
+            klayout
+            magic-vlsi
+            netgen-vlsi
+            curl        # pinned, sha256-verified PDK download (scripts/asic/fetch_pdk.sh)
+            zstd
+          ];
         in {
           default = pkgs.mkShell {
-            packages = with pkgs; [
-              leanRelease
-              circt       # firtool 1.163.0 + arcilator: industrial FIRRTL -> SV / LLVM-JIT
-              verilator
-              iverilog
-              yosys
-              nextpnr
-              trellis     # Project Trellis (`ecppack`) for flashable Lattice ECP5-85F `.bit` bitstreams!
-              z3          # SMT-LIB2 solver for live BMC & Unbounded k-Induction proofs!
-              clang
-              gcc
-              gnumake
-              git
-              python3
-            ];
+            packages = basePackages;
+          };
+          asic = pkgs.mkShell {
+            packages = basePackages ++ asicPackages;
           };
         });
     };
