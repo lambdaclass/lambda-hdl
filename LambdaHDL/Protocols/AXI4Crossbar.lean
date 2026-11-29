@@ -14,6 +14,10 @@ Address-mapped **2-Master × 2-Slave** full-burst ARM AMBA AXI4 interconnect (`A
   execute **SIMULTANEOUSLY in 1 cycle** with zero head-of-line blocking!
 - **Fair Round-Robin Contention Arbitration** per slave port (`rr_ar_s{0,1}`, `rr_wr_s{0,1}`).
 - **Full Burst Forwarding**: Preserves `ARLEN`, `AWLEN`, and `WLAST` cleanly!
+- **Response Arbitration**: when both slaves return R (or B) to the same master in one cycle,
+  slave 0 is forwarded and slave 1 is held with `RREADY`/`BREADY` low (previously slave 1's
+  beat handshook and was dropped; found by the transaction-accounting proof in
+  `Examples/AXIFunctional.lean`).
 - **Lossless ARM IHI 0022E §A5.3 ID Widening (`8b → 9b`: `{master[0], tag[7:0]}`)**:
   Proved lossless by `xbarId_master_roundtrip` and `xbarId_tag_roundtrip`!
 - **12 Live 1-Inductive ARM IHI 0022E Stability `HAssert`s** (6 per slave port:
@@ -195,12 +199,19 @@ def axi4Crossbar2x2 (modName : String := "AXI4Crossbar2x2") (dataW : Nat := 32) 
       output s!"s{s}_axi_wdata"   wD.val
       output s!"s{s}_axi_wstrb"   wS.val
       output s!"s{s}_axi_wlast"   wL.val
-      output s!"s{s}_axi_bready"  (.mux sBDstM1 (bitRef "m1_axi_bready") (bitRef "m0_axi_bready"))
+      -- Response arbitration: if both slaves answer the same master in one cycle, slave 0 wins
+      -- (the master-side R/B muxes below forward slave 0) and slave 1 is held off with READY=0.
+      -- Without this, slave 1's beat would complete its handshake and be silently dropped.
+      let sameDst (other : String) (dstM1 : HExpr .bit) : HExpr .bit :=
+        bitRef s!"s0_axi_{other}valid" &&& ~~~(.bXor (bvBit (bvRef 9 s!"s0_axi_{other}id") 8) dstM1)
+      let bReadyRaw := HExpr.mux sBDstM1 (bitRef "m1_axi_bready") (bitRef "m0_axi_bready")
+      let rReadyRaw := HExpr.mux sRDstM1 (bitRef "m1_axi_rready") (bitRef "m0_axi_rready")
+      output s!"s{s}_axi_bready"  (if sIs1 then bReadyRaw &&& ~~~(sameDst "b" sBDstM1) else bReadyRaw)
       output s!"s{s}_axi_arvalid" arV.val
       output s!"s{s}_axi_arid"    arI.val
       output s!"s{s}_axi_araddr"  arA.val
       output s!"s{s}_axi_arlen"   arL.val
-      output s!"s{s}_axi_rready"  (.mux sRDstM1 (bitRef "m1_axi_rready") (bitRef "m0_axi_rready"))
+      output s!"s{s}_axi_rready"  (if sIs1 then rReadyRaw &&& ~~~(sameDst "r" sRDstM1) else rReadyRaw)
 
     -- Upstream Master `m0` and `m1` ready & response routing!
     let s0RM1 := bvBit (bvRef 9 "s0_axi_rid") 8

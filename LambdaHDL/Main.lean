@@ -8,6 +8,7 @@ import LambdaHDL.StdLib
 import LambdaHDL.Examples.Showcase
 import LambdaHDL.Examples.CacheRefinement
 import LambdaHDL.Examples.AsyncFIFORefinement
+import LambdaHDL.Examples.AXIFunctional
 import LambdaHDL.Examples.ULX3STop
 import LambdaHDL.Examples.TinyTapeout
 import LambdaHDL.Examples.WideMulPipe
@@ -558,6 +559,16 @@ def main (args : List String) : IO Unit := do
   IO.println s!"[lambda-hdl-gen] [REFINEMENT PASS] AsyncFIFO4DualClk popped exact FIFO sequence {repr dualPopped}"
   IO.FS.writeFile (outDir / "golden_vectors.h") goldenHdr
   IO.FS.writeFile (outDir / "GuardedFIFO4.vcd") (LambdaHDL.Sim.VCD.dumpVCD guardedFIFO4Design fifoEnvs)
+  -- Reachability covers: one `<base>_<cover>.smt2` per `HCover`, listed in gen/covers.list
+  -- (`make bmc` requires every listed file to be `sat`).
+  let coverFiles ← IO.mkRef (#[] : Array String)
+  let emitCovers (m : HModule) (base : String) (depth : Nat) : IO Unit := do
+    if m.covers.isEmpty then
+      throw <| IO.userError s!"[lambda-hdl-gen] {base}: positive proof has no HCover reachability witness"
+    for c in m.covers do
+      let f := s!"{base}_{c.name}"
+      writeSMT2 (outDir / s!"{f}.smt2") (LambdaHDL.Backend.SMT2.emitCoverBMC m c.name depth)
+      coverFiles.modify (·.push f)
   -- Check & emit SoC Protocol IP: SplitToAXI4Bridge, AXI4LiteCSR, AXI4Mux4
   let skidMod := skidBuffer "SkidBuffer32" (.bv 32)
   let axi4Mod := LambdaHDL.Protocols.AXI4.splitToAXI4Bridge "SplitToAXI4Bridge"
@@ -622,6 +633,9 @@ def main (args : List String) : IO Unit := do
   writeSMT2 (outDir / "GuardedFIFO16_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep fifo16Mod 2)
   writeSMT2 (outDir / "SkidBuffer64_bmc.smt2")   (LambdaHDL.Backend.SMT2.emitBMC skid64Mod 16)
   writeSMT2 (outDir / "SkidBuffer64_kind.smt2")  (LambdaHDL.Backend.SMT2.emitKInductionStep skid64Mod 2)
+  emitCovers fifo8Mod "GuardedFIFO8" 12
+  emitCovers fifo16Mod "GuardedFIFO16" 20
+  emitCovers skid64Mod "SkidBuffer64" 6
   IO.println s!"[lambda-hdl-gen] AutoPipeline partitioned CombMACChain -> {autoPipedMod.name} (latency={apLat} cycles, regs={autoPipedMod.regs.length})"
 
   -- Auto-generate C header for AXI4-Lite GPU CSRs (zero RTL/SW address drift!)
@@ -642,6 +656,10 @@ def main (args : List String) : IO Unit := do
   writeSMT2 (outDir / "AXI4BurstDMA_bmc.smt2")       (LambdaHDL.Backend.SMT2.emitBMC burstMod 16)
   writeSMT2 (outDir / "AXI4BurstDMA_kind.smt2")      (LambdaHDL.Backend.SMT2.emitKInductionStep burstMod 1)
   writeSMT2 (outDir / "AsyncFIFO4_bmc.smt2")         (LambdaHDL.Backend.SMT2.emitBMC afifoMod 16)
+  emitCovers skidMod "SkidBuffer32" 6
+  emitCovers guardedFIFO4 "GuardedFIFO4" 8
+  emitCovers burstMod "AXI4BurstDMA" 12
+  emitCovers afifoMod "AsyncFIFO4" 12
 
   -- v0.14: AXIS, AXI4Crossbar2x2, UARTTx & SPIMaster Formal BMC + Unbounded k-Induction!
   let axisSkidMod  := LambdaHDL.Protocols.AXIS.axisSkid "AXISSkid32" 32
@@ -659,6 +677,9 @@ def main (args : List String) : IO Unit := do
   writeSMT2 (outDir / "UARTTx_kind.smt2")            (LambdaHDL.Backend.SMT2.emitKInductionStep uartMod 1)
   writeSMT2 (outDir / "SPIMaster_bmc.smt2")          (LambdaHDL.Backend.SMT2.emitBMC spiMod 16)
   writeSMT2 (outDir / "SPIMaster_kind.smt2")         (LambdaHDL.Backend.SMT2.emitKInductionStep spiMod 1)
+  emitCovers axisSkidMod "AXISSkid32" 6
+  emitCovers uartMod "UARTTx" 48
+  emitCovers spiMod "SPIMaster" 40
   let buggyUart : HModule :=
     { uartMod with
       rules := uartMod.rules.map fun r =>
@@ -670,6 +691,7 @@ def main (args : List String) : IO Unit := do
   writeSMT2 (outDir / "DirectMappedCache16_bmc.smt2")        (LambdaHDL.Backend.SMT2.emitBMC cacheMod 12)
   writeSMT2 (outDir / "DirectMappedCache16_cover_hit.smt2")  (LambdaHDL.Backend.SMT2.emitCoverBMC cacheMod "cover_cache_hit" 10)
   writeSMT2 (outDir / "DirectMappedCache16_cover_miss.smt2") (LambdaHDL.Backend.SMT2.emitCoverBMC cacheMod "cover_cache_miss_refill" 10)
+  coverFiles.modify (·.append #["DirectMappedCache16_cover_hit", "DirectMappedCache16_cover_miss"])
   let (cacheProof, probes) := CacheRefinement.proofHarness cacheMod
   writeSMT2 (outDir / "DirectMappedCache16_refine_base.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC cacheProof 1 probes)
@@ -733,6 +755,8 @@ def main (args : List String) : IO Unit := do
       LambdaHDL.Builder.assertProp "dual_skid_liveness"
         ((.bOr ir0 ov0) &&& (.bOr ir1 ov1))
         "DualSkidTop: stalled channel must hold valid output"
+      LambdaHDL.Builder.coverProp "cover_both_channels_stalled" ((~~~ir0) &&& (~~~ir1))
+        "Both skid buffers full at once (antecedent of dual_skid_liveness)"
       LambdaHDL.Builder.output "any_valid_out" anyV
       LambdaHDL.Builder.output "out0_valid" ov0
       LambdaHDL.Builder.output "out1_valid" ov1
@@ -746,6 +770,9 @@ def main (args : List String) : IO Unit := do
   IO.FS.writeFile (outDir / "DualSkidTop.sv")  (LambdaHDL.Backend.Verilog.emitDesign dualSkidDesign)
   writeSMT2 (outDir / "DualSkidTop_hier_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitDesignBMC dualSkidDesign 8)
   writeSMT2 (outDir / "DualSkidTop_hier_kind.smt2") (LambdaHDL.Backend.SMT2.emitDesignKInductionStep dualSkidDesign 2)
+  writeSMT2 (outDir / "DualSkidTop_cover_both_channels_stalled.smt2")
+    (LambdaHDL.Backend.SMT2.emitDesignCoverBMC dualSkidDesign "cover_both_channels_stalled" 6)
+  coverFiles.modify (·.push "DualSkidTop_cover_both_channels_stalled")
 
   -- Assume-Guarantee Contract module (`HAssume` + `HAssert`) & Compositional k-Induction
   let contractGate : HModule :=
@@ -765,32 +792,71 @@ def main (args : List String) : IO Unit := do
       LambdaHDL.Builder.assertProp "last_addr_bounded"
         ((~~~lastV.val) ||| (.bvUlt lastA.val (.litBV 16#8)))
         "Latched address must remain < 16"
+      LambdaHDL.Builder.coverProp "cover_gate_latched_max" (lastV.val &&& HExpr.bvEq lastA.val (.litBV 15#8))
+        "The largest legal address is latched"
       LambdaHDL.Builder.output "out_valid" lastV.val
       LambdaHDL.Builder.output "out_addr" lastA.val
-  let contractWrap : HModule :=
+  -- `ContractGate`'s guarantee stated over its interface (outputs), so a parent can use it.
+  -- `gateIface` is the contract view used by the compositional query; `gateProof` adds wires
+  -- named like the outputs so the flat BMC / k-induction prove that guarantee on the child itself.
+  let gateGuarantee : HAssert :=
+    { name := "out_addr_bounded"
+      cond := (~~~(.ref .bit "out_valid")) ||| (.bvUlt (.ref (.bv 8) "out_addr") (.litBV 16#8))
+      msg := "Guarantee: out_valid -> out_addr < 16" }
+  let gateIface : HModule := { contractGate with asserts := contractGate.asserts.append [gateGuarantee] }
+  let gateProof : HModule :=
+    { gateIface with wires := gateIface.wires.append (contractGate.outputs.map fun o =>
+        ({ name := o.name, ty := o.ty, expr := o.expr, domain := o.domain } : WireDecl)) }
+  let contractWrapWith (child : HModule) (masked : Bool) : HModule :=
     LambdaHDL.Builder.buildModule "ContractWrap" do
       let en ← LambdaHDL.Builder.inputBit "en"
       let rawIdx ← LambdaHDL.Builder.inputBV "raw_idx" 8
       -- Mask input to [0..15] to discharge child `ContractGate`'s `HAssume`!
-      let safeIdx ← LambdaHDL.Builder.wire "safe_idx" (rawIdx &&& .litBV 15#8)
-      let uG ← LambdaHDL.Builder.submodTyped "u_gate" contractGate [
-        LambdaHDL.Builder.SubInputWire.bind contractGate "req_valid" en (by typed_submod_check),
-        LambdaHDL.Builder.SubInputWire.bind contractGate "req_addr" safeIdx (by typed_submod_check)
+      let safeIdx ← LambdaHDL.Builder.wire "safe_idx" (if masked then rawIdx &&& .litBV 15#8 else rawIdx)
+      let uG ← LambdaHDL.Builder.submod "u_gate" child [
+        { portName := "req_valid", ty := .bit, expr := en },
+        { portName := "req_addr", ty := .bv 8, expr := safeIdx }
       ]
-      LambdaHDL.Builder.output "out_valid" (uG.out "out_valid" .bit (by typed_submod_check))
-      LambdaHDL.Builder.output "out_addr"  (uG.out "out_addr" (.bv 8) (by typed_submod_check))
+      let gV := uG.out "out_valid" .bit
+      let gA := uG.out "out_addr" (.bv 8)
+      -- Parent state: the high-water mark of the addresses the gate has reported. Its bound
+      -- follows only from the child's guarantee (out_valid -> out_addr < 16) plus induction.
+      let maxA ← LambdaHDL.Builder.reg (ty := .bv 8) "max_addr_r" 0#8
+      LambdaHDL.Builder.whenRule "rule_track_max" (gV &&& .bvUlt maxA.val gA) do
+        LambdaHDL.Builder.assign maxA gA
+      LambdaHDL.Builder.assertProp "max_addr_bounded" (.bvUlt maxA.val (.litBV 16#8))
+        "Parent: the largest address seen from the gate stays < 16"
+      LambdaHDL.Builder.coverProp "cover_max_addr_15" (HExpr.bvEq maxA.val (.litBV 15#8))
+        "The high-water mark reaches the largest legal address"
+      LambdaHDL.Builder.output "out_valid" gV
+      LambdaHDL.Builder.output "out_addr"  gA
+      LambdaHDL.Builder.output "max_addr"  maxA.val
+  let contractWrap := contractWrapWith contractGate true
   let contractDesign : HDesign := { top := "ContractWrap", modules := [contractGate, contractWrap] }
+  let contractCompDesign : HDesign :=
+    { top := "ContractWrap", modules := [gateIface, contractWrapWith gateIface true] }
   match LambdaHDL.Check.checkDesign contractDesign with
   | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for ContractWrap: {err}"
   | .ok () => pure ()
   IO.FS.writeFile (outDir / "ContractGate.fir") (LambdaHDL.Backend.FIRRTL.emitSingleModule contractGate)
   IO.FS.writeFile (outDir / "ContractGate.sv")  (LambdaHDL.Backend.Verilog.emitSingleModule contractGate)
-  writeSMT2 (outDir / "ContractGate_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC contractGate 12)
-  writeSMT2 (outDir / "ContractGate_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep contractGate 1)
+  writeSMT2 (outDir / "ContractGate_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC gateProof 12)
+  writeSMT2 (outDir / "ContractGate_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep gateProof 1)
+  emitCovers gateProof "ContractGate" 6
   writeSMT2 (outDir / "ContractWrap_comp_base.smt2")
-    (LambdaHDL.Backend.SMT2.emitCompositionalBMC contractDesign 1)
+    (LambdaHDL.Backend.SMT2.emitCompositionalBMC contractCompDesign 4)
   writeSMT2 (outDir / "ContractWrap_comp_kind.smt2")
+    (LambdaHDL.Backend.SMT2.emitCompositionalKInduction contractCompDesign 1)
+  writeSMT2 (outDir / "ContractWrap_cover_max_addr_15.smt2")
+    (LambdaHDL.Backend.SMT2.emitDesignCoverBMC contractDesign "cover_max_addr_15" 4)
+  coverFiles.modify (·.push "ContractWrap_cover_max_addr_15")
+  -- Without the child's guarantee the parent property is not provable (the guarantee is used).
+  writeSMT2 (outDir / "Mutant_ContractWrap_noguarantee_comp_kind.smt2")
     (LambdaHDL.Backend.SMT2.emitCompositionalKInduction contractDesign 1)
+  -- Without the mask the parent violates the child's assumption (the obligation is checked).
+  writeSMT2 (outDir / "Mutant_ContractWrap_unmasked_comp_base.smt2")
+    (LambdaHDL.Backend.SMT2.emitCompositionalBMC
+      { top := "ContractWrap", modules := [gateIface, contractWrapWith gateIface false] } 1)
   -- The child guarantee entails its assumption and must not exclude a violating trace.
   let requiresValid := LambdaHDL.Builder.buildModule "RequiresValid" do
     let valid ← LambdaHDL.Builder.inputBit "valid"
@@ -1080,6 +1146,7 @@ def main (args : List String) : IO Unit := do
     (LambdaHDL.Backend.SMT2.emitKInductionStep asyncRefMod 1)
   writeSMT2 (outDir / "AsyncFIFO4DualClk_cover_2pops.smt2")
     (LambdaHDL.Backend.SMT2.emitCoverBMC asyncRefMod "cover_async_two_pops" 14)
+  coverFiles.modify (·.push "AsyncFIFO4DualClk_cover_2pops")
   writeSMT2 (outDir / "Mutant_AsyncFIFO_DupRead_bmc.smt2")
     (LambdaHDL.Backend.SMT2.emitBMC (LambdaHDL.Examples.AsyncFIFORefinement.dupReadBugMutant 32) 10)
 
@@ -1109,6 +1176,30 @@ def main (args : List String) : IO Unit := do
   if ttDecoded != LambdaHDL.Examples.TinyTapeout.ttExpectedTx || ttLastUo != 0x89 then
     throw <| IO.userError s!"[lambda-hdl-gen] {ttD.top} Lean golden self-check FAILED: decoded UART bytes {ttDecoded}, final uo_out={ttLastUo} (expected {LambdaHDL.Examples.TinyTapeout.ttExpectedTx}, 0x89 = overflow|empty|tx idle high)"
   IO.println s!"[lambda-hdl-gen] [TT GOLDEN PASS] {ttD.top}: Lean UART decode {ttDecoded} over {ttTrace.length} cycles, overflow flagged"
+
+  -- 12. Functional (transaction-level) AXI proofs: BMC + k-induction + covers + mutants
+  for (base, harness, bmcDepth, coverDepth) in [
+      ("SplitToAXI4Bridge", AXIFunctional.bridgeHarness, 12, 10),
+      ("AXI4LiteCSR", AXIFunctional.csrHarness, 12, 8),
+      ("AXI4Mux4", AXIFunctional.mux4Harness, 8, 8),
+      ("AXISWidthUp32to64", AXIFunctional.widthUpHarness, 12, 8),
+      ("AXI4Crossbar2x2", AXIFunctional.crossbarHarness, 6, 8)] do
+    match LambdaHDL.Check.checkModule harness with
+    | .error e => throw <| IO.userError s!"[lambda-hdl-gen] {base} functional harness check failed: {e}"
+    | .ok () => pure ()
+    writeSMT2 (outDir / s!"{base}_func_bmc.smt2")  (LambdaHDL.Backend.SMT2.emitBMC harness bmcDepth)
+    writeSMT2 (outDir / s!"{base}_func_kind.smt2") (LambdaHDL.Backend.SMT2.emitKInductionStep harness 1)
+    emitCovers harness s!"{base}_func" coverDepth
+  for (name, mutant, depth) in [
+      ("Mutant_SplitToAXI4Bridge_earlywlast_bmc", AXIFunctional.bridgeEarlyWLastMutant, 8),
+      ("Mutant_AXI4LiteCSR_lostwrite_bmc", AXIFunctional.csrLostWriteMutant, 6),
+      ("Mutant_AXI4Mux4_wrongid_bmc", AXIFunctional.mux4WrongIdMutant, 6),
+      ("Mutant_AXISWidthUp32to64_swap_bmc", AXIFunctional.widthUpSwapMutant, 6),
+      ("Mutant_AXI4Crossbar2x2_droppedresp_bmc", AXIFunctional.crossbarNoRespArbMutant, 8)] do
+    writeSMT2 (outDir / s!"{name}.smt2") (LambdaHDL.Backend.SMT2.emitBMC mutant depth)
+  let covers ← coverFiles.get
+  IO.FS.writeFile (outDir / "covers.list") (String.intercalate "\n" covers.toList ++ "\n")
+  IO.println s!"[lambda-hdl-gen] {covers.size} HCover reachability scripts listed in gen/covers.list"
 
   IO.println "[lambda-hdl-gen] Generated golden_vectors.h + GuardedFIFO4.vcd + gpu_soc_csr.h + fail-closed SMT2 suite."
   IO.println (LambdaHDL.Estimate.reportPPA mux4Mod 4)

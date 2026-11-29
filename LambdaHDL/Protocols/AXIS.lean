@@ -95,6 +95,10 @@ def axisSkid (modName : String := "AXISSkid32") (dataW : Nat := 32) : HModule :=
 
     assertProp "axis_no_skid_when_out_empty" (~~~(skidV.val &&& ~~~outV.val))
       "AXISSkid invariant: skid buffer valid while output stage is empty"
+    coverProp "cover_axis_skid_used" (skidV.val &&& outV.val &&& ~~~mReady)
+      "Output stalled with the skid stage occupied"
+    coverProp "cover_axis_stall" (prevHold.val &&& outV.val)
+      "Output held under backpressure (antecedent of the stability monitors)"
     assertProp "axis_tvalid_stable" (~~~prevHold.val ||| outV.val)
       "ARM AXIS violation: TVALID dropped while TREADY was low"
     assertProp "axis_tdata_stable"  (~~~prevHold.val ||| (outD.val === prevData.val))

@@ -131,6 +131,12 @@ def guardedFIFO4 : HModule :=
         cond := HExpr.bvUle count (.litBV (4#3))
         msg  := "GuardedFIFO4 occupancy exceeded depth 4" }
     ]
+    covers  := [
+      { name := "cover_fifo_full", cond := count === .litBV (4#3)
+        msg := "FIFO reaches full occupancy (boundary of fifo_count_bounded)" },
+      { name := "cover_fifo_enq_and_deq", cond := doEnq &&& doDeq &&& ~~~(count === .litBV (0#3))
+        msg := "Simultaneous enqueue and dequeue on a non-empty FIFO" }
+    ]
     outputs := [
       { name := "enq_ready", ty := .bit,   expr := notFull },
       { name := "deq_valid", ty := .bit,   expr := notEmpty },
@@ -202,6 +208,12 @@ def guardedFIFO (modName : String) (addrW : Nat) (dataW : Nat := 32) : HModule :
       { name := "fifo_count_bounded"
         cond := HExpr.bvUle count (.litBV (BitVec.ofNat countW depth))
         msg  := s!"{modName} occupancy exceeded depth {depth}" }
+    ]
+    covers  := [
+      { name := "cover_fifo_full", cond := count === .litBV (BitVec.ofNat countW depth)
+        msg := "FIFO reaches full occupancy (boundary of fifo_count_bounded)" },
+      { name := "cover_fifo_enq_and_deq", cond := doEnq &&& doDeq &&& ~~~(count === .litBV (BitVec.ofNat countW 0))
+        msg := "Simultaneous enqueue and dequeue on a non-empty FIFO" }
     ]
     outputs := [
       { name := "enq_ready", ty := .bit,      expr := notFull },

@@ -35,6 +35,31 @@ This file lists known gaps, roughly in priority order. It replaces the older
 5. **Weak SMT properties.** Several k-induction proofs (the AXI handshake monitors, `ContractWrap`)
    hold in one step without the induction hypothesis. They are sound but say little; they need
    functional specifications, and every assertion antecedent should have a cover.
+
+   **Now covered (v0.18 hardening).** `Examples/AXIFunctional.lean` adds port-level reference
+   monitors, proved by BMC + 1-induction as `<Design>_func_{bmc,kind}.smt2`:
+   - `AXI4LiteCSR`: RW/W1P registers equal a reference register file, one B per committed
+     write, one R per accepted read, and RDATA is the reference value (write-then-read).
+   - `AXI4Mux4`, `AXI4Crossbar2x2`: forwarded AR/AW/W carry the accepted request with ID
+     `{master, tag}`; for a symbolic ID, requests issued = requests owed by the slave(s) + those
+     in the request registers, and no master sees a response without an outstanding request.
+     This found a real bug: the crossbar dropped slave 1's R/B beat when both slaves answered the
+     same master in one cycle (fixed with slave-0 priority).
+   - `AXISWidthUp32to64`: each output beat is `{second, first}` input beat, none dropped.
+   - `SplitToAXI4Bridge`: AR/AW/W match the accepted request (address, ID, length, data,
+     strobes, WLAST on beat 4 of a burst).
+   - `ContractWrap` is a real assume-guarantee example: the parent's `max_addr_bounded` needs
+     the child's interface guarantee (`Mutant_ContractWrap_noguarantee_comp_kind` is `sat`).
+
+   `scripts/check_induction.py` (run by `make bmc`) re-checks every `*_kind` proof with the
+   induction hypotheses removed and lists the one-step ones; it fails if a proof declared
+   inductive is one-step. The legacy stability-monitor proofs (`SplitToAXI4Bridge_kind`,
+   `AXI4LiteCSR_kind`, `AXI4Mux4_kind`, `AXISWidthUp32to64_kind`, `AXI4Crossbar2x2_kind`) are
+   still reported as one-step; the functional proofs subsume them. Every positive property
+   proof now has at least one `HCover` that must be `sat` (`gen/covers.list`), and each new
+   property has a mutant that must be caught. Remaining gaps: the AXI slave behaviour is an
+   assumption (answers only outstanding IDs), WSTRB is ignored by the CSR block and its spec,
+   and same-ID response ordering across crossbar slaves is not checked.
 6. **LEC assumptions.** `scripts/lec.py` assumes an all-zero power-up state. Designs with
    intentionally non-zero power-up values need explicit init handling.
 7. **Hierarchical SMT2.** The hierarchical emitters order child instances as whole units, so a

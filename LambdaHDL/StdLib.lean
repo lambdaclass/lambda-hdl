@@ -54,6 +54,10 @@ def skidBuffer (modName : String := "SkidBuffer32") (dataTy : HType := .bv 32) :
 
     assertProp "no_skid_when_out_empty" (~~~(skidFull.val &&& ~~~outValid.val))
       "Skid buffer cannot be full while output register is empty"
+    coverProp "cover_skid_full" (skidFull.val &&& outValid.val &&& ~~~out.ready)
+      "Output stalled with the skid register occupied"
+    coverProp "cover_skid_refill" (outFire &&& skidFull.val)
+      "Output drains and is refilled from the skid register"
 
     inp.driveReady inReady
     out.drive outValid.val outData.val
