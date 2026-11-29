@@ -1,8 +1,8 @@
-.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys pnr ai_loop bitstream clean
+.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys pnr ai_loop bitstream xilinx clean
 
 DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop SkidBuffer32 RRArbiter4 Sync2R1W256 ByteMaskBRAM256 LookupROM64 CombMACChain_ElasticPipe2 UARTTx SPIMaster DirectMappedCache16
 
-all: build gen firtool cppsim verilator bmc lec arcilator audit
+all: build gen firtool cppsim verilator bmc lec arcilator audit xilinx
 
 build:
 	lake build
@@ -170,6 +170,69 @@ bitstream: gen
 	@test -s gen/ULX3SDemoSoC.bit
 	@ls -lh gen/ULX3SDemoSoC.bit
 	@echo "=== BITSTREAM PASS: Flashable ULX3S ECP5-85F bitstream emitted at gen/ULX3SDemoSoC.bit ==="
+
+# Count cells of type $(2) in a yosys `stat` dump $(1) (prints 0 when absent).
+cellcount = $$(awk '$$2 == "$(2)" && $$1 ~ /^[0-9]+$$/ {n += $$1} END {print n + 0}' $(1))
+
+xilinx: gen
+	@echo "=== Xilinx UltraScale+ Primitives (URAM288 / RAMB36E2 / DSP48E2 / HBM IP) + XDC Timing (FAIL-CLOSED) ==="
+	@python3 scripts/check_xilinx_prims.py gen/xilinx_prims.txt $$(yosys-config --datdir)/xilinx/cells_xtra.v
+	@set -e; for d in URAMScratchpad URAMInferred XilinxPrimsDemo HBMPortDemo MulPipeTop32; do \
+	  firtool --format=fir --disable-all-randomization --strip-debug-info --lowering-options=disallowLocalVariables,disallowPackedArrays gen/$$d.fir -o gen/$${d}_firtool.sv; \
+	  echo "  [FIRTOOL PASS] gen/$$d.fir -> gen/$${d}_firtool.sv"; \
+	done
+	@set -e; for sv in gen/URAMScratchpad.sv gen/URAMScratchpad_firtool.sv; do \
+	  yosys -q -p "read_verilog -sv -DSYNTHESIS $$sv; synth_xilinx -family xcup -top URAMScratchpad; tee -q -o gen/URAMScratchpad_xcup.stat stat"; \
+	  n=$(call cellcount,gen/URAMScratchpad_xcup.stat,URAM288); \
+	  if [ "$$n" != "1" ]; then echo "[FAIL] $$sv: expected exactly 1 URAM288 after synth_xilinx -family xcup, got $$n"; exit 1; fi; \
+	  echo "  [XCUP PASS] $$sv -> synth_xilinx -family xcup: $$n x URAM288 (blackbox pins & params validated by yosys cells_xtra.v)"; \
+	done
+	@yosys -q -p "read_verilog -sv -DSYNTHESIS gen/URAMInferred.sv; synth_xilinx -family xcup -uram -top URAMInferred; tee -q -o gen/URAMInferred_xcup.stat stat"; \
+	  n=$(call cellcount,gen/URAMInferred_xcup.stat,URAM288); \
+	  if [ "$$n" -lt 1 ]; then echo "[FAIL] URAMInferred: memBRAM 4096x72 not mapped to URAM288 (got $$n)"; exit 1; fi; \
+	  echo "  [XCUP PASS] gen/URAMInferred.sv (portable memBRAM) -> synth_xilinx -family xcup -uram: $$n x URAM288"
+	@yosys -q -p "read_verilog -sv -DSYNTHESIS gen/XilinxPrimsDemo.sv; synth_xilinx -family xcup -top XilinxPrimsDemo; tee -q -o gen/XilinxPrimsDemo_xcup.stat stat"; \
+	  d=$(call cellcount,gen/XilinxPrimsDemo_xcup.stat,DSP48E2); b=$(call cellcount,gen/XilinxPrimsDemo_xcup.stat,RAMB36E2); \
+	  if [ "$$d" != "1" ] || [ "$$b" != "1" ]; then echo "[FAIL] XilinxPrimsDemo: DSP48E2=$$d RAMB36E2=$$b (expected 1/1)"; exit 1; fi; \
+	  echo "  [XCUP PASS] gen/XilinxPrimsDemo.sv: 1 x DSP48E2 + 1 x RAMB36E2"
+	@yosys -q -p "read_verilog -sv -DSYNTHESIS gen/hbm_0_stub.v gen/HBMPortDemo.sv; hierarchy -check -top HBMPortDemo; synth_xilinx -family xcup -top HBMPortDemo; tee -q -o gen/HBMPortDemo_xcup.stat stat"; \
+	  n=$(call cellcount,gen/HBMPortDemo_xcup.stat,hbm_0); \
+	  if [ "$$n" != "1" ]; then echo "[FAIL] HBMPortDemo: expected 1 hbm_0 blackbox, got $$n"; exit 1; fi; \
+	  echo "  [XCUP PASS] gen/HBMPortDemo.sv elaborates against port-accurate gen/hbm_0_stub.v (1 x hbm_0 blackbox)"
+	@echo "=== Negative: misspelled URAM288 pin / parameter MUST be rejected by yosys ==="
+	@sed 's/\.DOUT_A(/.DOUT_Q(/' gen/URAMScratchpad.sv > gen/URAMScratchpad_badpin.sv
+	@sed 's/\.OREG_A(/.OREG_Q(/' gen/URAMScratchpad.sv > gen/URAMScratchpad_badparam.sv
+	@set -e; for m in badpin badparam; do \
+	  if yosys -q -p "read_verilog -sv -DSYNTHESIS gen/URAMScratchpad_$$m.sv; synth_xilinx -family xcup -top URAMScratchpad" > gen/URAMScratchpad_$$m.log 2>&1; then \
+	    echo "[FAIL] yosys accepted mutant gen/URAMScratchpad_$$m.sv"; exit 1; fi; \
+	  echo "  [NEG PASS] $$(grep -m1 ERROR gen/URAMScratchpad_$$m.log)"; \
+	done
+	@echo "=== URAM288 co-simulation: blackbox+stub === portable memBRAM === read-first golden (iverilog) ==="
+	@mkdir -p sim/obj_xilinx
+	@iverilog -g2012 -DSYNTHESIS -o sim/obj_xilinx/tb_uram sim/xilinx/tb_uram.v sim/xilinx/URAM288_stub.v gen/URAMScratchpad.sv gen/URAMInferred.sv
+	@out=$$(vvp -n sim/obj_xilinx/tb_uram 2>&1); rc=$$?; \
+	  if [ $$rc -ne 0 ] || ! printf '%s\n' "$$out" | grep -q "URAM COSIM PASS"; then printf '%s\n' "$$out"; echo "[FAIL] URAM co-simulation (rc=$$rc)"; exit 1; fi; \
+	  echo "  [COSIM PASS] $$(printf '%s\n' "$$out" | grep 'URAM COSIM PASS')"
+	@iverilog -g2012 -DSYNTHESIS -o sim/obj_xilinx/tb_uram_fir sim/xilinx/tb_uram.v sim/xilinx/URAM288_stub.v gen/URAMScratchpad_firtool.sv gen/URAMInferred_firtool.sv
+	@out=$$(vvp -n sim/obj_xilinx/tb_uram_fir 2>&1); rc=$$?; \
+	  if [ $$rc -ne 0 ] || ! printf '%s\n' "$$out" | grep -q "URAM COSIM PASS"; then printf '%s\n' "$$out"; echo "[FAIL] URAM co-simulation of CIRCT firtool SV (rc=$$rc)"; exit 1; fi; \
+	  echo "  [COSIM PASS] CIRCT firtool SV: $$(printf '%s\n' "$$out" | grep 'URAM COSIM PASS')"
+	@sed "s/\.RDB_WR_A(1'b0)/.RDB_WR_A(1'b1)/" gen/URAMScratchpad.sv > gen/URAMScratchpad_mut.sv
+	@if cmp -s gen/URAMScratchpad.sv gen/URAMScratchpad_mut.sv; then echo "[FAIL] RDB_WR_A mutant was not injected"; exit 1; fi
+	@iverilog -g2012 -DSYNTHESIS -o sim/obj_xilinx/tb_uram_mut sim/xilinx/tb_uram.v sim/xilinx/URAM288_stub.v gen/URAMScratchpad_mut.sv gen/URAMInferred.sv
+	@if vvp -n sim/obj_xilinx/tb_uram_mut > gen/URAMScratchpad_mut.log 2>&1; then echo "[FAIL] co-simulation accepted RDB_WR_A mutant"; exit 1; fi; \
+	  echo "  [COSIM NEG PASS] $$(grep -m1 'COSIM FAIL' gen/URAMScratchpad_mut.log)"
+	@echo "=== XDC timing-constraint lint (clocks / CDC / IO delays vs. generated SV ports) ==="
+	@set -e; \
+	python3 scripts/check_xdc.py gen/URAMScratchpad.xdc gen/URAMScratchpad.sv URAMScratchpad --expect create_clock=1 --expect set_input_delay=10 --expect set_output_delay=2; \
+	python3 scripts/check_xdc.py gen/XilinxPrimsDemo.xdc gen/XilinxPrimsDemo.sv XilinxPrimsDemo --expect create_clock=1; \
+	python3 scripts/check_xdc.py gen/HBMPortDemo.xdc gen/HBMPortDemo.sv HBMPortDemo --expect create_clock=3 --expect set_clock_groups=3; \
+	python3 scripts/check_xdc.py gen/AsyncFIFO4DualClk_timing.xdc gen/AsyncFIFO4DualClk.sv AsyncFIFO4DualClk --expect create_clock=2 --expect set_max_delay=3 --expect set_bus_skew=3 --expect set_clock_groups=0 --expect set_property=5; \
+	python3 scripts/check_xdc.py gen/AsyncFIFO4DualClk_groups.xdc gen/AsyncFIFO4DualClk.sv AsyncFIFO4DualClk --expect create_clock=2 --expect set_clock_groups=1 --expect set_false_path=3 --expect set_max_delay=0
+	@sed 's/get_clocks {wr_clk}/get_clocks {wr_clkx}/' gen/AsyncFIFO4DualClk_timing.xdc > gen/AsyncFIFO4DualClk_badclk.xdc
+	@if python3 scripts/check_xdc.py gen/AsyncFIFO4DualClk_badclk.xdc gen/AsyncFIFO4DualClk.sv AsyncFIFO4DualClk > gen/xdc_neg.log 2>&1; then \
+	  echo "[FAIL] XDC lint accepted undefined clock"; exit 1; fi; echo "  [XDC NEG PASS] $$(cat gen/xdc_neg.log)"
+	@echo "=== XILINX PASS: primitives pin-exact, URAM288 mapped & co-simulated, XDC constraints linted (FAIL-CLOSED) ==="
 
 clean:
 	rm -rf gen sim/obj_*

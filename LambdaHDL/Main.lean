@@ -10,6 +10,7 @@ import LambdaHDL.Examples.CacheRefinement
 import LambdaHDL.Examples.AsyncFIFORefinement
 import LambdaHDL.Examples.ULX3STop
 import LambdaHDL.Examples.WideMulPipe
+import LambdaHDL.Examples.XilinxUltraScale
 
 /-!
 # LambdaHDL v0.2 Hardware Generator & Reference Oracle (`lambda-hdl-gen`)
@@ -1011,6 +1012,29 @@ def main : IO Unit := do
   | .ok () => IO.println s!"[lambda-hdl-gen] [WIDE TYPED SUBMOD PASS] MulPipeTop32 ({LambdaHDL.Examples.WideMulPipe.mulPipe32.wires.length}-wire child, kernel-checked ports) computes x*y after {LambdaHDL.Examples.WideMulPipe.mulPipeLatency 32} cycles"
   IO.FS.writeFile (outDir / "MulPipeTop32.fir") (LambdaHDL.Backend.FIRRTL.emitDesign mulD)
   IO.FS.writeFile (outDir / "MulPipeTop32.sv")  (LambdaHDL.Backend.Verilog.emitDesign mulD)
+  -- Xilinx UltraScale+ primitives (URAM288 / RAMB36E2 / DSP48E2 / HBM IP) + CDC-aware XDC timing
+  let xSpecs := LambdaHDL.Protocols.Xilinx.unisimSpecs ++ [LambdaHDL.Examples.XilinxUltraScale.hbmDemoSpec]
+  for d in LambdaHDL.Examples.XilinxUltraScale.designs do
+    match LambdaHDL.Check.checkDesign d with
+    | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Static check FAILED for {d.top}: {err}"
+    | .ok () => pure ()
+    for m in d.modules do
+      match LambdaHDL.Protocols.Xilinx.checkPrimInstances xSpecs m with
+      | .error err => throw <| IO.userError s!"[lambda-hdl-gen] Xilinx primitive check FAILED: {err}"
+      | .ok () => pure ()
+    IO.FS.writeFile (outDir / s!"{d.top}.fir") (LambdaHDL.Backend.FIRRTL.emitDesign d)
+    IO.FS.writeFile (outDir / s!"{d.top}.sv")  (LambdaHDL.Backend.Verilog.emitDesign d)
+  -- Non-vacuity: an instance with a dropped pin / a widened pin MUST be rejected
+  let uramM := LambdaHDL.Examples.XilinxUltraScale.uramScratchpad
+  let mutBBs := uramM.blackboxes.map fun bb => { bb with inWires := bb.inWires.drop 1 }
+  match LambdaHDL.Protocols.Xilinx.checkPrimInstances xSpecs { uramM with blackboxes := mutBBs } with
+  | .ok () => throw <| IO.userError "[lambda-hdl-gen] Xilinx primitive checker FAILED to reject an undriven URAM288 pin!"
+  | .error err => IO.println s!"[lambda-hdl-gen] [XILINX PRIM NEG PASS] {err}"
+  for (stem, xdc) in LambdaHDL.Examples.XilinxUltraScale.xdcFiles do
+    IO.FS.writeFile (outDir / s!"{stem}.xdc") xdc
+  IO.FS.writeFile (outDir / "xilinx_prims.txt")
+    (String.join (LambdaHDL.Protocols.Xilinx.unisimSpecs.map LambdaHDL.Protocols.Xilinx.PrimSpec.pinListText))
+  IO.FS.writeFile (outDir / "hbm_0_stub.v") LambdaHDL.Examples.XilinxUltraScale.hbmDemoSpec.emitStubVerilog
   let asyncRefMod := LambdaHDL.Examples.AsyncFIFORefinement.proofHarness
     (LambdaHDL.Protocols.AsyncFIFO.asyncFIFO4DualClk "AsyncFIFO4DualClk" 32) 32
   match LambdaHDL.Check.checkModule asyncRefMod with
