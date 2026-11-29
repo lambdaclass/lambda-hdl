@@ -1,4 +1,4 @@
-.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys pnr ai_loop bitstream clean
+.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit yosys pnr ai_loop bitstream tt asic clean
 
 DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop SkidBuffer32 RRArbiter4 Sync2R1W256 ByteMaskBRAM256 LookupROM64 CombMACChain_ElasticPipe2 UARTTx SPIMaster DirectMappedCache16
 
@@ -171,5 +171,16 @@ bitstream: gen
 	@ls -lh gen/ULX3SDemoSoC.bit
 	@echo "=== BITSTREAM PASS: Flashable ULX3S ECP5-85F bitstream emitted at gen/ULX3SDemoSoC.bit ==="
 
+# Tiny Tapeout (sky130) submission tree in tt/ + open-source ASIC hardening (fail-closed bash).
+# `make tt` works in the default shell; `make asic` needs `nix develop .#asic` (LibreLane etc.).
+tt asic: private SHELL := bash
+tt asic: private .SHELLFLAGS := -euo pipefail -c
+
+tt: gen
+	./scripts/asic/tt_flow.sh
+
+asic: tt
+	./scripts/asic/asic_flow.sh
+
 clean:
-	rm -rf gen sim/obj_*
+	rm -rf gen sim/obj_* build/asic tt/test/sim_build tt/test/results.xml tt/runs
