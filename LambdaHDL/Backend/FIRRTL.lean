@@ -287,6 +287,8 @@ def emitModule (m : HModule) (isTop : Bool) : String :=
       if bb.hasClock then
         emitStmt s!"    connect {bb.instName}.{m.domain.clkName}, {m.domain.clkName}"
         emitStmt s!"    connect {bb.instName}.{m.domain.rstName}, {m.domain.rstName}"
+      for (cp, dName) in bb.clockPorts do
+        emitStmt s!"    connect {bb.instName}.{cp}, {(m.findDomain dName).clkName}"
       for op in bb.outPorts do
         emitStmt s!"    node {bb.instName}_{op.name} = {bb.instName}.{op.name}"
 
@@ -437,6 +439,8 @@ private def emitExtModule (clkName rstName : String) (bb : BlackBoxInst) : Strin
   if bb.hasClock then
     lines := lines.push s!"    input {clkName} : Clock"
     lines := lines.push s!"    input {rstName} : UInt<1>"
+  for (cp, _) in bb.clockPorts do
+    lines := lines.push s!"    input {cp} : Clock"
   for iw in bb.inWires do
     lines := lines.push s!"    input {iw.portName} : {iw.ty.toFirrtl}"
   for op in bb.outPorts do

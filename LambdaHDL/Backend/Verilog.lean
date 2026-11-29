@@ -55,7 +55,7 @@ private def svReservedKeywords : List String :=
    "negedge", "time", "real", "event", "table", "primitive", "config", "assert"]
 
 /-- Escape SystemVerilog reserved keywords (such as `buf`, `not`, `and`) safely. -/
-private def svIdent (name : String) : String :=
+def svIdent (name : String) : String :=
   if svReservedKeywords.contains name then s!"_sv_{name}" else name
 
 /-- Flattened scalar port declarations for any `HType` (matches `firtool` `_0`, `_1`, ... ABI). -/
@@ -310,6 +310,8 @@ def emitModule (m : HModule) : String :=
           s!"    .{m.domain.clkName}({m.domain.clkName})",
           s!"    .{m.domain.rstName}({m.domain.rstName})"
         ] else []
+      for (cp, dName) in bb.clockPorts do
+        conns := conns ++ [s!"    .{cp}({(m.findDomain dName).clkName})"]
       for iw in bb.inWires do
         let exprStr ← emitExpr iw.expr.opt
         conns := conns ++ flattenPortConns iw.portName exprStr iw.ty

@@ -26,6 +26,7 @@ import LambdaHDL.Protocols.AXI4Crossbar
 import LambdaHDL.Protocols.Cache
 import LambdaHDL.Protocols.Peripherals
 import LambdaHDL.Protocols.AsyncFIFO
+import LambdaHDL.Protocols.Xilinx
 import LambdaHDL.Sim.VCD
 import LambdaHDL.Sim.SMTVCD
 import LambdaHDL.Proofs.Soundness
@@ -33,7 +34,10 @@ import LambdaHDL.Backend.FIRRTL
 import LambdaHDL.Backend.Verilog
 import LambdaHDL.Backend.CppSim
 import LambdaHDL.Backend.SMT2
+import LambdaHDL.Backend.XDC
 import LambdaHDL.Examples.Showcase
 import LambdaHDL.Examples.AsyncFIFORefinement
 import LambdaHDL.Examples.ULX3STop
 import LambdaHDL.Examples.TinyTapeout
+import LambdaHDL.Examples.WideMulPipe
+import LambdaHDL.Examples.XilinxUltraScale

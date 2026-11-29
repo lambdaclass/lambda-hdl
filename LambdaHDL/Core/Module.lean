@@ -173,6 +173,9 @@ structure BlackBoxInst where
   hasClock   : Bool := true
   inWires    : List SubInputWire
   outPorts   : List PortDecl
+  /-- Extra named clock pins `(blackboxPort, parentDomainName)`, e.g. `("CLK", "sys")` for a
+      Xilinx `URAM288`: emitted as FIRRTL `Clock` ports wired to that domain's clock. -/
+  clockPorts : List (String × String) := []
 
 /-- Output port assignment, tagged with its clock domain. -/
 structure OutAssign where
