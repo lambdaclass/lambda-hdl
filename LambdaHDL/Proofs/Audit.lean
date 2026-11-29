@@ -98,3 +98,15 @@ import LambdaHDL
 #print axioms LambdaHDL.ScheduleORAAT.oraat_eq_parallel
 #print axioms LambdaHDL.ScheduleORAAT.autoSchedule_oraat
 #print axioms LambdaHDL.ScheduleORAAT.stepModule_autoSchedule_oraat
+#print axioms LambdaHDL.bvShlExact_eq_bvShlSat
+#print axioms LambdaHDL.extractLsb'_eq_fast
+#print axioms LambdaHDL.Settle.settleRounds_eq
+#print axioms LambdaHDL.Settle.settle1F_view
+#print axioms LambdaHDL.Settle.settle1F_exit
+#print axioms LambdaHDL.Settle.FEnv.view_set
+#print axioms LambdaHDL.Settle.cacheOn_eq
+#print axioms LambdaHDL.Settle.cacheFnB_fn
+#print axioms LambdaHDL.HExpr.evalF_eq
+#print axioms LambdaHDL.Settle.combRoundF_agreeOff
+#print axioms LambdaHDL.stepModule_eq_fast
+#print axioms LambdaHDL.stepModuleDomain_eq_fast

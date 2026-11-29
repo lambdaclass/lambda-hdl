@@ -17,7 +17,7 @@ inductive HType where
   | bit : HType
   | bv (w : Nat) : HType
   | vec (n : Nat) (elem : HType) : HType
-  deriving Repr, DecidableEq, Inhabited
+  deriving Repr, DecidableEq, Inhabited, Hashable
 
 namespace HType
 

@@ -61,6 +61,14 @@ that is *not* caught makes the target fail.
 - `stepModule_congr`: generic lemma used by the DCE and CSE proofs: a module whose wires and
   outputs are rewritten steps identically if one wire sweep maps agreeing environments to
   agreeing environments on the signals memories, submodule inputs and rules read.
+- `stepModule_eq_fast`, `stepModuleDomain_eq_fast`: the compiled simulator (`stepModuleFast`,
+  used for all executable code through `@[csimp]`) equals `stepModule` / `stepModuleDomain` for
+  every module, state and input. No hypotheses. It stops the combinational settling at the first
+  round that changes no value a round writes (`combSlots`), which is exact because a round leaves
+  every other slot unchanged (`combRoundF_agreeOff`, `settleRounds_eq`); it also keeps
+  environments in hash maps (`FEnv.view_set`, `cacheOn_eq`). This does not prove that settling
+  reaches the combinational fixpoint within `combPortCount m` rounds; it only makes the existing
+  fixed-count semantics cheap to run. `extractLsb'_eq_fast` does the same for bit slices.
 - `autoSchedule_conflict_mutex`, `stepModule_autoSchedule_perm_eq`: the scheduler never fires two
   rules that write the same register, and the order of the rules it keeps does not matter.
 - `autoSchedule_fires_iff`: the `j`-th scheduled rule has `m`'s `j`-th rule's name and updates,
