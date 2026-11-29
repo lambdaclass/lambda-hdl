@@ -583,7 +583,7 @@ Lifts expression-level (`eval_opt`) and rule-level (`stepRule_opt`) soundness to
 WHOLE-MODULE CYCLE-ACCURATE SEMANTICS PRESERVATION** across wires, registers, vectors,
 BRAM/LUT memories (with `rEn`, `extraReads`, `wStrb`), and hierarchical submodules! -/
 
-private def optMemDecl (mem : MemDecl) : MemDecl :=
+def optMemDecl (mem : MemDecl) : MemDecl :=
   { mem with
     rAddr      := mem.rAddr.opt
     rEn        := mem.rEn.opt
@@ -593,7 +593,7 @@ private def optMemDecl (mem : MemDecl) : MemDecl :=
     extraReads := mem.extraReads.map fun rp => { rp with rAddr := rp.rAddr.opt, rEn := rp.rEn.opt }
     wStrb      := mem.wStrb.map HExpr.opt }
 
-private theorem find_map_name_eq (mems : List MemDecl) (memName : String) :
+theorem find_map_name_eq (mems : List MemDecl) (memName : String) :
     (mems.map optMemDecl).find? (fun mem => mem.name == memName) =
       (mems.find? (fun mem => mem.name == memName)).map optMemDecl := by
   induction mems with
