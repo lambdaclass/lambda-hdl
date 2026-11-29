@@ -33,7 +33,7 @@ equivalence checking between artifacts, not by proof. Concretely:
 | Emitted SV / FIRRTL / C++ / SMT2 match the Lean semantics | `make difftest`: every backend is simulated cycle by cycle against `stepModule` on the shipped designs, targeted cases and seeded random designs; `make regress` pins each fixed backend bug | Testing, not proof |
 | Direct SV ≡ firtool SV | `make lec`: unbounded sequential equivalence (Yosys miter → AIGER → ABC `dprove`/`pdr`), reset forced in cycle 0 then all inputs free; the dual-clock FIFO with clocks as free inputs | All-zero power-up state assumed; one design is checked with `equiv_induct` instead |
 | Synthesized netlist ≡ RTL | `make pnr` / `make bitstream` (ECP5) and `make asic` (sky130): the same unbounded check against the cell models | Uses Yosys's cell models (ECP5) or Liberty functions (sky130); sky130 is additionally simulated with the real cell models |
-| A design satisfies its assertions | `make bmc`: Z3 BMC, k-induction, Spacer, covers, plus mutants that must fail | Several k-induction properties are one-cycle handshake monitors, not functional specs |
+| A design satisfies its assertions | `make bmc`: Z3 BMC, k-induction, Spacer, a cover per property proof, mutants that must fail, and a check that reports which induction proofs are one-step | Properties are only as strong as written; AXI properties assume well-behaved slaves and bounded outstanding counts |
 
 Every check is fail-closed: a missing file, a tool error, an unexpected solver answer, or a mutant
 that is *not* caught makes the target fail.

@@ -30,6 +30,10 @@ Each fix has a regression in `Examples/Regressions.lean` (`make regress`) or a d
   `-Wall -Wextra -Werror`. Each module struct gets its own include guard, so a testbench can
   include parent and child headers in one translation unit.
 - Simulation-only assertion blocks are emitted as `always`, not `always_ff`.
+- `AXI4Crossbar2x2`: when both slaves answered the same master in the same cycle, slave 1's beat
+  completed its handshake but was never delivered. Slave 1's `RREADY`/`BREADY` are now held low
+  while slave 0 answers that master. Found by the new functional properties;
+  `Mutant_AXI4Crossbar2x2_droppedresp_bmc` is the old behaviour and must be caught.
 
 ### Changed — checks that now fail closed
 - The checker rejects zero-width types, writable memories with `initData` (FIRRTL cannot express
@@ -51,6 +55,15 @@ Each fix has a regression in `Examples/Regressions.lean` (`make regress`) or a d
   candidate driving X on its outputs passed. Three mutants must be rejected by name.
 - `CEC_RRArb4_opt` compared an expression with itself; it now uses an input that `opt` must
   rewrite (generation fails otherwise). Both the opt and DCE CECs have a mutant that must be `sat`.
+- Functional properties (BMC + 1-induction, `*_func_bmc` / `*_func_kind`) for AXI4LiteCSR
+  (reads return the last written value, one response per request), AXI4Mux4 and AXI4Crossbar2x2
+  (request fields and widened IDs forwarded intact; for a symbolic ID, issued = owed + pending, so
+  nothing is lost or duplicated), AXISWidthUp32to64 (beats packed in order) and SplitToAXI4Bridge
+  (address/ID/data/strobe/WLAST correspondence). ContractWrap is now a real assume-guarantee
+  example whose parent property needs the child's guarantee. Each has a mutant that must be caught.
+- `scripts/check_induction.py` re-runs every k-induction step without its induction hypotheses and
+  reports which proofs are one-step; it fails if a proof declared inductive is one-step.
+- 55 covers (was 3), at least one per positive property proof, all required to be `sat`.
 
 ### Added
 - `make difftest`: every backend (direct SV, firtool SV, CppSim, SMT2) is simulated cycle by cycle
@@ -90,7 +103,8 @@ Earlier entries overstated some results. In particular:
 - `stepModule_dce_eq` assumes no submodules; `stepModule_opt_eq` covers the top module only;
   there is no theorem for the whole-module `cseModule` pass; the AutoPipeline proofs assume the
   register-shift behaviour.
-- Several AXI k-induction results are one-step facts about handshake monitors.
+- Several AXI k-induction results are one-step facts about handshake monitors. They are kept, and
+  `check_induction.py` labels them as one-step; the new functional proofs above are inductive.
 
 See `README.md` for the current trust model and `docs/ROADMAP.md` for the remaining gaps.
 
