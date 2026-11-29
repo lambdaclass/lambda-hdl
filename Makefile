@@ -1,4 +1,4 @@
-.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit regress yosys pnr ai_loop bitstream difftest xilinx tt asic clean
+.PHONY: all build gen firtool cppsim verilator bmc lec arcilator audit regress yosys pnr ai_loop bitstream difftest xilinx tt asic hwtest-sim clean
 
 DESIGNS := PipelinedMAC4 GuardedFIFO4 SyncBRAM256 DualCoreTop SkidBuffer32 RRArbiter4 Sync2R1W256 ByteMaskBRAM256 LookupROM64 CombMACChain_ElasticPipe2 UARTTx SPIMaster DirectMappedCache16
 
@@ -363,6 +363,24 @@ xilinx: gen
 	@if python3 scripts/check_xdc.py gen/AsyncFIFO4DualClk_badclk.xdc gen/AsyncFIFO4DualClk.sv AsyncFIFO4DualClk > gen/xdc_neg.log 2>&1; then \
 	  echo "[FAIL] XDC lint accepted undefined clock"; exit 1; fi; echo "  [XDC NEG PASS] $$(cat gen/xdc_neg.log)"
 	@echo "=== XILINX PASS: primitives pin-exact, URAM288 mapped & co-simulated, XDC constraints linted (FAIL-CLOSED) ==="
+
+# Hardware-in-the-loop harness (scripts/hw/): every single-clock difftest case wrapped in an AXI4-Lite
+# register harness that the host steps one clock-enabled cycle at a time. `hwtest-sim` runs the exact
+# command list the FPGA host uses against a Verilator model of the harness (no hardware, no cloud
+# credentials). The AWS F2 build and run are manual: see scripts/hw/README.md.
+hwtest-sim: difftest
+	@mkdir -p gen/hw
+	@python3 scripts/hw/f2_harness.py gen/hw $$(python3 scripts/hw/f2_harness.py --list-cases gen/difftest)
+	@python3 scripts/hw/f2_replay.py script gen/hw/cases.json gen/hw/cmds.txt
+	@verilator --cc --exe --build -j 0 -O2 -DSYNTHESIS -Wno-fatal -Wno-lint -Wno-style --top-module lhw_harness \
+	  --Mdir gen/hw/obj gen/hw/lhw_harness.sv sim/hw/tb_f2_harness.cpp > gen/hw/verilator.log 2>&1 || { tail -20 gen/hw/verilator.log; exit 1; }
+	@./gen/hw/obj/Vlhw_harness gen/hw/cmds.txt
+	@echo "=== Non-vacuity: a stuck-high clock enable MUST produce mismatches ==="
+	@sed 's/\.lhw_ce(step)/.lhw_ce(1'"'"'b1)/' gen/hw/lhw_harness.sv > gen/hw/lhw_harness_cestuck.sv
+	@verilator --cc --exe --build -j 0 -O2 -DSYNTHESIS -Wno-fatal -Wno-lint -Wno-style --top-module lhw_harness \
+	  --Mdir gen/hw/obj_stuck gen/hw/lhw_harness_cestuck.sv sim/hw/tb_f2_harness.cpp > gen/hw/verilator_stuck.log 2>&1
+	@if ./gen/hw/obj_stuck/Vlhw_harness gen/hw/cmds.txt > gen/hw/stuck.log; then echo "[FAIL] stuck clock enable was not detected"; exit 1; fi; \
+	  echo "  [NEG PASS] $$(tail -1 gen/hw/stuck.log)"
 
 clean:
 	rm -rf gen sim/obj_* build/asic tt/test/sim_build tt/test/results.xml tt/runs
