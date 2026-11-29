@@ -8,8 +8,8 @@ Demonstrates a reproducible, fail-closed autonomous hardware search loop:
    `AXISSkid32`, `UARTTx`, `SPIMaster`, `DirectMappedCache16`) through Z3 formal proofs +
    Yosys RTL LEC + Post-Synthesis ECP5 Gate-Level LEC + multi-seed (`--seed 1,2,3`) Lattice
    ECP5-85F nextpnr-ecp5 post-route place & route.
-3. AUTOMATICALLY REJECTS any candidate that fails formal verification or LEC (verified live
-   with an injected buggy mutant candidate `SkidBuffer32_mutant.sv`!).
+3. AUTOMATICALLY REJECTS any candidate that fails formal verification or LEC (checked live
+   with injected mutants: inverted valid, X-driven data, and a UART frame one bit short).
 4. Maps critical-path FFs back to Lean HModule register/wire names and writes structured
    Pareto JSON (`gen/ai_loop_pareto.json`).
 """
@@ -25,12 +25,19 @@ def main():
     seeds = [1, 2, 3]
     tool_versions = get_tool_versions()
 
-    mutant_sv = gen_dir / "SkidBuffer32_mutant.sv"
-    if not mutant_sv.exists():
-        print(f"[FAIL] Mandatory non-vacuity mutant file {mutant_sv} does not exist (run `make lec` first)!")
-        sys.exit(1)
+    # Adversarial candidates (written by `make lec`). Each MUST be rejected by the RTL LEC gate:
+    #   inverted out_valid, X-driven out_data, and a UART frame that ends one bit early (cycle ~38).
+    mutants = [
+        ("SkidBuffer32", gen_dir / "SkidBuffer32_mutant.sv"),
+        ("SkidBuffer32", gen_dir / "mutants" / "SkidBuffer32_xout.sv"),
+        ("UARTTx", gen_dir / "mutants" / "UARTTx_shortframe.sv"),
+    ]
+    for _, m in mutants:
+        if not m.exists():
+            print(f"[FAIL] Mandatory non-vacuity mutant file {m} does not exist (run `make lec` first)!")
+            sys.exit(1)
 
-    # Parameterized verified candidate pool (9 real IP blocks + 1 injected buggy mutant!)
+    # Parameterized verified candidate pool (9 real IP blocks + adversarial mutants)
     candidates = [
         ("SkidBuffer32", "skid_family", None),
         ("SkidBuffer64", "skid_family", None),
@@ -41,8 +48,8 @@ def main():
         ("UARTTx", "peripherals", None),
         ("SPIMaster", "peripherals", None),
         ("DirectMappedCache16", "memory", None),
-        ("SkidBuffer32", "mutant_gate", mutant_sv),  # MUST BE REJECTED by RTL-LEC!
-    ]
+    ] + [(name, "mutant_gate", m) for name, m in mutants]  # MUST ALL BE REJECTED by RTL-LEC!
+    real_count = len(candidates) - len(mutants)
 
     results = []
     rejected = []
@@ -50,7 +57,7 @@ def main():
 
     print("=== LambdaHDL Closed-Loop Verified Hardware Synthesis & Multi-Seed PPA Search (ECP5-85F, seeds=1,2,3) ===")
     for name, family, sv_override in candidates:
-        label = f"{name} (MUTANT)" if sv_override else name
+        label = f"{name} (MUTANT {sv_override.stem})" if sv_override else name
         res = evaluate_design(
             name,
             gen_dir,
@@ -79,16 +86,17 @@ def main():
                 f"(Z3={res['z3_all_ok']}, RTL-LEC={res['rtl_lec']['ok']}, Gate-LEC={res['gate_lec']['gate_lec_ok']})"
             )
 
-    # Strict per-candidate verification: all 9 real designs accepted, specifically the mutant rejected by RTL-LEC!
+    # Strict per-candidate verification: every real design accepted, every mutant rejected BY RTL-LEC.
+    expected_rejects = sorted(f"{n} (MUTANT {m.stem})" for n, m in mutants)
+    got_rejects = sorted(r["label"] for r in rejected)
     if (
-        len(verified) != 9
-        or len(rejected) != 1
-        or rejected[0]["label"] != "SkidBuffer32 (MUTANT)"
-        or rejected[0]["rtl_lec"]["ok"]
+        len(verified) != real_count
+        or got_rejects != expected_rejects
+        or any(r["rtl_lec"]["ok"] for r in rejected)
     ):
         print(
-            f"[FAIL] Expected 9 verified & specifically SkidBuffer32 (MUTANT) rejected by RTL-LEC; "
-            f"got verified={len(verified)}, rejected={[r['label'] for r in rejected]}!"
+            f"[FAIL] Expected {real_count} verified and exactly {expected_rejects} rejected by RTL-LEC; "
+            f"got verified={len(verified)}, rejected={got_rejects}!"
         )
         sys.exit(1)
 
@@ -123,9 +131,9 @@ def main():
     out_path = gen_dir / "ai_loop_pareto.json"
     out_path.write_text(json.dumps(report, indent=2) + "\n")
     print(
-        f"=== AI LOOP PASS: {len(verified)}/9 verified candidates ranked "
+        f"=== AI LOOP PASS: {len(verified)}/{real_count} verified candidates ranked "
         f"(top: {report['best_fmax_design']} @ {report['best_fmax_median_mhz']:.2f} MHz median), "
-        f"{len(rejected)}/1 mutant REJECTED -> {out_path} ==="
+        f"{len(rejected)}/{len(mutants)} mutants REJECTED -> {out_path} ==="
     )
 
 

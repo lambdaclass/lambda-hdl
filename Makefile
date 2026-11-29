@@ -85,31 +85,40 @@ bmc: gen
 	done
 	@echo "=== ALL 47 UNSAT + 3 HCOVER + 4 SPACER IC3 + 15 MUTANTS/ADVERSARIAL PROBES PASSED (FAIL-CLOSED)! ==="
 
+# Single-clock designs: unbounded Direct SV == CIRCT firtool SV equivalence (scripts/lec.py, ABC PDR).
+LEC_DESIGNS := PipelinedMAC4 GuardedFIFO4 GuardedFIFO8 GuardedFIFO16 SkidBuffer32 SkidBuffer64 RRArbiter4 \
+  SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AXISSkid32 AXISWidthUp32to64 AXI4Crossbar2x2 UARTTx \
+  SPIMaster DirectMappedCache16 AsyncFIFO4 DualSkidTop ContractGate LookupROM64 CombMACChain_Pipe2 \
+  SyncBRAM256 Sync2R1W256 ByteMaskBRAM256 DualCoreTop CDCSync2FF ULX3SDemoSoC
+LEC := python3 -I scripts/lec.py
+
 lec: firtool
-	@echo "=== Exhaustive Non-Vacuous Backend LEC (Yosys Pure I/O Miter SAT: Direct SV === CIRCT firtool SV!) ==="
-	@set -e; for d in PipelinedMAC4 GuardedFIFO4 GuardedFIFO8 GuardedFIFO16 SkidBuffer32 SkidBuffer64 RRArbiter4 SplitToAXI4Bridge AXI4LiteCSR AXI4Mux4 AXI4BurstDMA AXISSkid32 AXISWidthUp32to64 AXI4Crossbar2x2 UARTTx SPIMaster DirectMappedCache16 AsyncFIFO4 DualSkidTop ContractGate LookupROM64 ULX3SDemoSoC; do \
-	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; prep -top $$d; memory_map; flatten; rename $$d gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/$${d}_firtool.sv; prep -top $$d; memory_map; flatten; rename $$d gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter"; \
-	  echo "  [LEC PASS] Direct gen/$$d.sv === CIRCT gen/$${d}_firtool.sv (8-cycle pure I/O miter SAT proved!)"; \
-	done
-	@set -e; for d in CombMACChain_Pipe2 CombMACChain_ElasticPipe2; do \
+	@echo "=== Unbounded RTL equivalence: Direct SV == CIRCT firtool SV (PDR; reset at cycle 0, then all inputs free) ==="
+	@set -e; for d in $(LEC_DESIGNS); do $(LEC) $$d gen/$$d.sv gen/$${d}_firtool.sv 2>/dev/null; done
+	@set -e; for d in CombMACChain_ElasticPipe2; do \
 	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; prep -top $$d; opt; rename $$d gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/$${d}_firtool.sv; prep -top $$d; opt; rename $$d gate; design -copy-from gold -as gold gold; equiv_make gold gate equiv; prep -top equiv; equiv_simple -undef; equiv_induct -undef; equiv_status -assert"; \
-	  echo "  [LEC PASS] Direct gen/$$d.sv === CIRCT gen/$${d}_firtool.sv (AutoPipeline LEC proved!)"; \
+	  echo "  [LEC PROVED] $$d: Direct SV == firtool SV (yosys equiv_induct, unbounded)"; \
 	done
-	@yosys -q -p "read_verilog -sv -DSYNTHESIS gen/SyncBRAM256.sv; prep -top SyncBRAM256; memory_map; flatten; rename SyncBRAM256 gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/SyncBRAM256_firtool.sv; prep -top SyncBRAM256; memory_map; flatten; rename SyncBRAM256 gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -seq 3 -set-init-zero miter" && \
-	  echo "  [LEC PASS] Direct gen/SyncBRAM256.sv === CIRCT gen/SyncBRAM256_firtool.sv (read-under-write collision SAT miter proved!)"
-	@echo "=== Cold-Reset Uninitialized-BRAM Proof on DirectMappedCache16 (Direct SV & CIRCT firtool SV!) ==="
+	@echo "=== Cold-reset property on DirectMappedCache16 (bounded, 4 cycles, arbitrary initial BRAM) ==="
 	@set -e; for sv in gen/DirectMappedCache16.sv gen/DirectMappedCache16_firtool.sv; do \
 	  yosys -q -p "read_verilog -sv -DSYNTHESIS $$sv; prep -top DirectMappedCache16; memory_map; flatten; sat -verify -seq 4 -set-at 1 reset 1 -set-at 2 reset 0 -set-at 3 reset 0 -set-at 4 reset 0 -set-at 2 cpu_req_valid 1 -set-at 2 cpu_req_we 0 -set mem_resp_valid 0 -prove-skip 1 -prove cpu_resp_hit 0 -prove cpu_resp_valid 0 DirectMappedCache16"; \
-	  echo "  [COLD-RST PASS] $$sv cannot report bogus hit on first read after reset (even with arbitrary uninitialized BRAM!)"; \
+	  echo "  [COLD-RST PASS] $$sv: no hit on the first read after reset, for any initial BRAM contents"; \
 	done
-	@echo "=== Non-Vacuity LEC Mutant Test (1-bit inverted output MUST fail sat -verify!) ==="
+	@echo "=== LEC non-vacuity: every mutant MUST be rejected with a counterexample ==="
+	@mkdir -p gen/mutants
 	@sed 's/assign out_valid = /assign out_valid = ~/' gen/SkidBuffer32.sv > gen/SkidBuffer32_mutant.sv
-	@out=$$(yosys -q -p "read_verilog -sv -DSYNTHESIS gen/SkidBuffer32_mutant.sv; prep -top SkidBuffer32; memory_map; flatten; rename SkidBuffer32 gold; design -stash gold; read_verilog -sv -DSYNTHESIS gen/SkidBuffer32_firtool.sv; prep -top SkidBuffer32; memory_map; flatten; rename SkidBuffer32 gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter" 2>&1); rc=$$?; \
-	if [ $$rc -eq 0 ] || ! printf '%s\n' "$$out" | grep -q "Called with -verify and proof did fail"; then \
-	  echo "[FAIL] Mutant LEC did not produce expected SAT proof failure (rc=$$rc): $$out"; exit 1; \
-	else \
-	  echo "  [LEC NEG PASS] Mutant SkidBuffer32_mutant.sv REJECTED by Yosys pure I/O miter SAT!"; \
-	fi
+	@sed "s/assign out_data = out_data_r;/assign out_data = 32'bx;/" gen/SkidBuffer32.sv > gen/mutants/SkidBuffer32_xout.sv
+	@sed "s/out_valid_r <= 1'b0;/out_valid_r <= out_valid_r;/" gen/SkidBuffer32.sv > gen/mutants/SkidBuffer32_noreset.sv
+	@sed "s/((bit_idx_r) == (4'd9))/((bit_idx_r) == (4'd8))/" gen/UARTTx.sv > gen/mutants/UARTTx_shortframe.sv
+	@set -e; for m in SkidBuffer32:gen/SkidBuffer32_mutant.sv SkidBuffer32:gen/mutants/SkidBuffer32_xout.sv \
+	    SkidBuffer32:gen/mutants/SkidBuffer32_noreset.sv UARTTx:gen/mutants/UARTTx_shortframe.sv; do \
+	  top=$${m%%:*}; f=$${m#*:}; \
+	  if cmp -s $$f gen/$$top.sv; then echo "[FAIL] mutant $$f is identical to gen/$$top.sv (sed did not apply)"; exit 1; fi; \
+	  rc=0; out=$$($(LEC) $$top gen/$$top.sv $$f 2>/dev/null) || rc=$$?; \
+	  if [ $$rc -ne 1 ] || ! printf '%s' "$$out" | grep -q "counterexample at cycle"; then \
+	    echo "[FAIL] mutant $$f was not rejected (rc=$$rc): $$out"; exit 1; fi; \
+	  echo "  [LEC NEG PASS] $$f rejected: $$(printf '%s' "$$out" | grep -o 'counterexample at cycle [0-9]*')"; \
+	done
 
 arcilator: gen
 	@echo "=== Native Compiled CIRCT arcilator LLVM C++ Execution & Benchmark Flow (incl. 128-bit & BRAM Cache!) ==="
@@ -146,15 +155,23 @@ yosys: firtool
 	  awk "/=== $$top ===/,/Estimated number/" gen/$${top}_xc7.log; \
 	done
 
+GATE_LEC_DESIGNS := DirectMappedCache16 UARTTx SPIMaster SkidBuffer32 AXISSkid32 GuardedFIFO4
+
 pnr: gen
-	@echo "=== Post-Synthesis Gate-Level LEC (RTL === Yosys synth_ecp5 Gate Netlist) & Real Lattice ECP5-85F P&R ==="
-	@set -e; for d in DirectMappedCache16 UARTTx SPIMaster SkidBuffer32; do \
+	@echo "=== Post-synthesis gate-level LEC (RTL == synth_ecp5 netlist, unbounded) & Lattice ECP5-85F P&R ==="
+	@set -e; for d in $(GATE_LEC_DESIGNS); do \
 	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; synth_ecp5 -top $$d -json gen/$${d}_ecp5.json; write_verilog -noattr gen/$${d}_ecp5_gates.v"; \
-	  yosys -q -p "read_verilog -sv -DSYNTHESIS gen/$$d.sv; prep -top $$d; memory_map; flatten; rename $$d gold; design -stash gold; read_verilog +/ecp5/cells_sim.v; read_verilog gen/$${d}_ecp5_gates.v; hierarchy -top $$d; proc; memory_map; flatten; opt; rename $$d gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -prove-skip 1 -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter"; \
-	  echo "  [GATE-LEC PASS] RTL gen/$$d.sv === Post-synth_ecp5 Gate Netlist gen/$${d}_ecp5_gates.v (8-cycle SAT miter!)"; \
+	  $(LEC) $$d gen/$$d.sv gen/$${d}_ecp5_gates.v --cand-cells ecp5 2>/dev/null; \
 	  nextpnr-ecp5 --85k --package CABGA381 --json gen/$${d}_ecp5.json --out-of-context --freq 100 --seed 1 > gen/$${d}_pnr.log 2>&1; \
 	  grep -E "Max frequency for clock|TRELLIS_COMB|TRELLIS_FF|DP16KD" gen/$${d}_pnr.log | sed "s/^/  [$$d] /"; \
 	done
+	@echo "=== Gate-level LEC non-vacuity: a netlist with corrupted LUT4 INITs MUST be rejected ==="
+	@mkdir -p gen/mutants
+	@sed 's/INIT(16'"'"'h[0-9A-F]/INIT(16'"'"'h0/' gen/UARTTx_ecp5_gates.v > gen/mutants/UARTTx_ecp5_gates_badlut.v
+	@if cmp -s gen/mutants/UARTTx_ecp5_gates_badlut.v gen/UARTTx_ecp5_gates.v; then echo "[FAIL] LUT mutant identical to netlist"; exit 1; fi
+	@rc=0; out=$$($(LEC) UARTTx gen/UARTTx.sv gen/mutants/UARTTx_ecp5_gates_badlut.v --cand-cells ecp5 2>/dev/null) || rc=$$?; \
+	if [ $$rc -ne 1 ] || ! printf '%s' "$$out" | grep -q "counterexample at cycle"; then echo "[FAIL] corrupted-LUT netlist not rejected (rc=$$rc): $$out"; exit 1; fi; \
+	echo "  [GATE-LEC NEG PASS] corrupted-LUT UARTTx netlist rejected: $$(printf '%s' "$$out" | grep -o 'counterexample at cycle [0-9]*')"
 
 ai_loop: firtool lec
 	@python3 scripts/ppa_search.py
@@ -162,8 +179,7 @@ ai_loop: firtool lec
 bitstream: gen
 	@echo "=== Real Flashable Lattice ECP5-85F FPGA Bitstream (ULX3SDemoSoC: DirectMappedCache16 + UARTTx115200) ==="
 	yosys -q -p "read_verilog -sv -DSYNTHESIS gen/ULX3SDemoSoC.sv; synth_ecp5 -top ULX3SDemoSoC -json gen/ULX3SDemoSoC_ecp5.json; write_verilog -noattr gen/ULX3SDemoSoC_ecp5_gates.v"
-	yosys -q -p "read_verilog -sv -DSYNTHESIS gen/ULX3SDemoSoC.sv; prep -top ULX3SDemoSoC; memory_map; flatten; rename ULX3SDemoSoC gold; design -stash gold; read_verilog +/ecp5/cells_sim.v; read_verilog gen/ULX3SDemoSoC_ecp5_gates.v; hierarchy -top ULX3SDemoSoC; proc; memory_map; flatten; opt; rename ULX3SDemoSoC gate; design -copy-from gold -as gold gold; miter -equiv -flatten -make_assert -ignore_gold_x gold gate miter; hierarchy -top miter; sat -verify -prove-asserts -prove-skip 1 -seq 8 -set-init-zero -set-at 1 in_reset 1 -set-at 2 in_reset 0 miter"
-	@echo "  [GATE-LEC PASS] RTL gen/ULX3SDemoSoC.sv === Post-synth_ecp5 Gate Netlist gen/ULX3SDemoSoC_ecp5_gates.v (8-cycle SAT miter!)"
+	$(LEC) ULX3SDemoSoC gen/ULX3SDemoSoC.sv gen/ULX3SDemoSoC_ecp5_gates.v --cand-cells ecp5 2>/dev/null
 	nextpnr-ecp5 --85k --package CABGA381 --json gen/ULX3SDemoSoC_ecp5.json --lpf scripts/ulx3s_85f.lpf --textcfg gen/ULX3SDemoSoC.config --freq 25 --seed 1 > gen/ULX3SDemoSoC_pnr.log 2>&1
 	@grep -E "Max frequency for clock|TRELLIS_COMB|TRELLIS_FF|DP16KD|TRELLIS_IO|Info: Program finished" gen/ULX3SDemoSoC_pnr.log
 	ecppack --compress gen/ULX3SDemoSoC.config gen/ULX3SDemoSoC.bit
