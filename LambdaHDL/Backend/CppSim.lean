@@ -185,8 +185,10 @@ private def emitTickBody (m : HModule) (domFilter : Option String) : Array Strin
     let memTy := cppType (.bv mem.dataWidth)
     let rAddrExpr := if mem.addrWidth <= 64 then s!"(({emitExpr mem.rAddr.opt}) % {depth}ULL)" else s!"({emitExpr mem.rAddr.opt}).mod_u64({depth}ULL)"
     let wAddrExpr := if mem.addrWidth <= 64 then s!"(({emitExpr mem.wAddr.opt}) % {depth}ULL)" else s!"({emitExpr mem.wAddr.opt}).mod_u64({depth}ULL)"
-    lines := lines.push s!"    uint64_t _raddr_{mn} = {rAddrExpr};"
-    lines := lines.push s!"    bool _ren_{mn} = ({emitExpr mem.rEn.opt});"
+    -- read address / enable latches only exist for syncBRAM (combLUT reads are combinational in eval())
+    if mem.kind == .syncBRAM then
+      lines := lines.push s!"    uint64_t _raddr_{mn} = {rAddrExpr};"
+      lines := lines.push s!"    bool _ren_{mn} = ({emitExpr mem.rEn.opt});"
     lines := lines.push s!"    bool _wen_{mn} = ({emitExpr mem.wEn.opt});"
     lines := lines.push s!"    uint64_t _waddr_{mn} = {wAddrExpr};"
     if wide then
