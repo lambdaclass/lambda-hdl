@@ -169,7 +169,7 @@ private def emitTickBody (m : HModule) (domFilter : Option String) : Array Strin
     match gOpt with
     | .litBit false => pure ()
     | _ =>
-      lines := lines.push s!"    if ({emitExpr gOpt}) \{"
+      lines := lines.push s!"    if (static_cast<bool>({emitExpr gOpt})) \{"
       for u in rule.updates do
         match u with
         | .setReg rName _ val =>
@@ -253,7 +253,7 @@ private def emitTickBody (m : HModule) (domFilter : Option String) : Array Strin
   lines := lines.push "    eval();"
   lines
 
-private def emitModuleStruct (m : HModule) : String := Id.run do
+private def emitModuleStructBody (m : HModule) : String := Id.run do
   let structName := s!"Sim_{m.name}"
   let mut lines : Array String := #[s!"struct {structName} \{"]
   for p in m.inputs do
@@ -302,6 +302,14 @@ private def emitModuleStruct (m : HModule) : String := Id.run do
 
   lines := lines.push ""
   lines := lines.push "  void eval() {"
+  -- Dependency-ordered combinational settling, EXACTLY mirroring Lean `stepModule`:
+  -- `combPortCount m` settling rounds + 1 final round over (wires, combLUT reads, submodules),
+  -- then a final wire sweep (handles combLUT -> wire -> combLUT and submod -> wire -> submod chains).
+  let rounds := combPortCount m + 1
+  let ind := if rounds == 1 then "    " else "      "
+  if rounds != 1 then
+    lines := lines.push s!"    for (int _round = 0; _round < {rounds}; ++_round) \{"
+  let roundStart := lines.size
   for w in m.wires do
     lines := lines.push s!"    {cppIdent w.name} = {emitExpr w.expr.opt};"
   for mem in m.mems do
@@ -326,6 +334,11 @@ private def emitModuleStruct (m : HModule) : String := Id.run do
     lines := lines.push s!"    {cppIdent sub.instName}.eval();"
     for op in sub.outPorts do
       lines := lines.push s!"    {cppIdent (sub.instName ++ "_" ++ op.name)} = {cppIdent sub.instName}.{cppIdent op.name};"
+  if rounds != 1 then
+    -- re-indent the round body
+    let body := (lines.extract roundStart lines.size).map fun l => ind ++ (l.drop 4).toString
+    lines := (lines.extract 0 roundStart) ++ body
+    lines := lines.push "    }"
   for w in m.wires do
     lines := lines.push s!"    {cppIdent w.name} = {emitExpr w.expr.opt};"
   for o in m.outputs do
@@ -505,6 +518,17 @@ inline WideBV<W1 + W2> wide_cat(const T1& hi, const T2& lo) {
 }
 #endif
 "
+
+/-- Emit one module struct wrapped in a per-module include guard so that several generated
+    headers (e.g. a parent `Sim_Top.hpp` AND its child's own `Sim_Child.hpp`) can be included in
+    ONE translation unit. A content hash makes conflicting same-named definitions a hard
+    `#error` instead of a silent ODR violation. -/
+private def emitModuleStruct (m : HModule) : String :=
+  let body := emitModuleStructBody m
+  let g := s!"LAMBDAHDL_SIM_{m.name}_DEFINED"
+  let h := s!"LAMBDAHDL_SIM_{m.name}_HASH"
+  let hv := s!"{hash body}ULL"
+  s!"#ifndef {g}\n#define {g}\n#define {h} {hv}\n{body}\n#else\n#if {h} != {hv}\n#error \"conflicting LambdaHDL C++ simulator definitions of Sim_{m.name}\"\n#endif\n#endif"
 
 /-- Emit a complete standalone C++17 cycle-accurate simulator header for an `HDesign`
     (supports arbitrary >64-bit `WideBV<W>` and multi-clock per-domain `tick_<dom>()`!). -/
