@@ -103,19 +103,27 @@ example : uram288Spec.hasOutputB "DOUT_A" (.bv 72) = true := by decide +kernel
 example : dsp48e2Spec.hasInputB "A" (.bv 27) = false := by decide +kernel
 example : hbmDemoSpec.hasOutputB "AXI_00_RDATA" (.bv 256) = true := by decide +kernel
 
-/-- XDC timing configs. URAM288 / DSP48E2: 500 MHz (2.000 ns) with 0.2/0.6 ns board I/O delays. -/
+/-- XDC timing configs.
+    - `fastCfg`: DSP48E2 / RAMB36E2 at 500 MHz (2.000 ns) with 0.2/0.6 ns board I/O delays.
+    - `uramCfg`: un-pipelined URAM288 (`OREG_A = "FALSE"`, 1-cycle read latency matching
+      `URAMInferred`) at 400 MHz (2.500 ns); on UltraScale+ -2E, `T_URCKO_DO` (~1.41 ns) plus
+      0.6 ns output delay slightly exceeds 2.000 ns (WNS -0.010 ns in Vivado 2025.2). -/
 def fastCfg : Backend.XDC.TimingConfig :=
   { defaultPeriodPs := 2000, inputDelayPs := some (200, 600), outputDelayPs := some (200, 600) }
+
+def uramCfg : Backend.XDC.TimingConfig :=
+  { defaultPeriodPs := 2500, inputDelayPs := some (200, 600), outputDelayPs := some (200, 600) }
 
 /-- HBM demo: AXI 450 MHz, HBM reference 100 MHz, APB 100 MHz. -/
 def hbmCfg : Backend.XDC.TimingConfig :=
   { periodsPs := [("axi", 2222), ("hbmref", 10000), ("apb", 10000)],
     inputDelayPs := some (100, 500), outputDelayPs := some (100, 500) }
 
-/-- AsyncFIFO: write 250 MHz, read 300 MHz. -/
+/-- AsyncFIFO: write 250 MHz, read 300 MHz, with 0.2/1.0 ns I/O delays
+    (0.0 ns min input delay violates OOC partition-pin hold by 80 ps on VU47P). -/
 def fifoCfg (style : Backend.XDC.CDCStyle) : Backend.XDC.TimingConfig :=
   { periodsPs := [("wr", 4000), ("rd", 3333)], cdcStyle := style,
-    inputDelayPs := some (0, 1000), outputDelayPs := some (0, 1000) }
+    inputDelayPs := some (200, 1000), outputDelayPs := some (200, 1000) }
 
 /-- All Xilinx example designs (top name, design). -/
 def designs : List HDesign :=
@@ -126,7 +134,7 @@ def designs : List HDesign :=
 
 /-- `(fileStem, xdcText)` for every emitted constraint file. -/
 def xdcFiles : List (String × String) :=
-  [("URAMScratchpad", Backend.XDC.emitXDCTiming uramScratchpad fastCfg),
+  [("URAMScratchpad", Backend.XDC.emitXDCTiming uramScratchpad uramCfg),
    ("XilinxPrimsDemo", Backend.XDC.emitXDCTiming xilinxPrimsDemo fastCfg),
    ("HBMPortDemo", Backend.XDC.emitXDCTiming hbmPortDemo hbmCfg),
    ("AsyncFIFO4DualClk_timing",

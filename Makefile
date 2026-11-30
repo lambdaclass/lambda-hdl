@@ -362,6 +362,9 @@ xilinx: gen
 	@sed 's/get_clocks {wr_clk}/get_clocks {wr_clkx}/' gen/AsyncFIFO4DualClk_timing.xdc > gen/AsyncFIFO4DualClk_badclk.xdc
 	@if python3 scripts/check_xdc.py gen/AsyncFIFO4DualClk_badclk.xdc gen/AsyncFIFO4DualClk.sv AsyncFIFO4DualClk > gen/xdc_neg.log 2>&1; then \
 	  echo "[FAIL] XDC lint accepted undefined clock"; exit 1; fi; echo "  [XDC NEG PASS] $$(cat gen/xdc_neg.log)"
+	@sed 's/^set_bus_skew -from \[get_cells[^]]*\]/set_bus_skew -from [get_clocks {wr_clk}]/' gen/AsyncFIFO4DualClk_timing.xdc > gen/AsyncFIFO4DualClk_badskew.xdc
+	@if python3 scripts/check_xdc.py gen/AsyncFIFO4DualClk_badskew.xdc gen/AsyncFIFO4DualClk.sv AsyncFIFO4DualClk > gen/xdc_neg_skew.log 2>&1; then \
+	  echo "[FAIL] XDC lint accepted clock object in set_bus_skew"; exit 1; fi; echo "  [XDC NEG PASS] $$(cat gen/xdc_neg_skew.log)"
 	@echo "=== XILINX PASS: primitives pin-exact, URAM288 mapped & co-simulated, XDC constraints linted (FAIL-CLOSED) ==="
 
 # Hardware-in-the-loop harness (scripts/hw/): every single-clock difftest case wrapped in an AXI4-Lite
