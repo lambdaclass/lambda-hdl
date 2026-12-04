@@ -152,3 +152,17 @@ import LambdaHDL
 #print axioms LambdaHDL.Examples.SupportExample.lane0_isolated
 #print axioms LambdaHDL.Examples.SupportExample.lane0_noninterference
 #print axioms LambdaHDL.Examples.SupportExample.lane1_not_isolated
+
+-- Verified streaming components: Manchester serializer and fold checker
+#print axioms LambdaHDL.Streaming.manchester_getElem?
+#print axioms LambdaHDL.Streaming.manchester_bits_getElem
+#print axioms LambdaHDL.Streaming.stepModule_plain
+#print axioms LambdaHDL.Streaming.manchesterTx_step
+#print axioms LambdaHDL.Streaming.manchesterTx_emits
+#print axioms LambdaHDL.Streaming.foldChecker_step
+#print axioms LambdaHDL.Streaming.foldChecker_run
+#print axioms LambdaHDL.Streaming.foldChecker_acc
+#print axioms LambdaHDL.Streaming.foldChecker_from_reset
+#print axioms LambdaHDL.Examples.StreamingExamples.manchesterTx8_emits
+#print axioms LambdaHDL.Examples.StreamingExamples.sum16Checker_correct
+#print axioms LambdaHDL.Examples.StreamingExamples.mixChecker_correct

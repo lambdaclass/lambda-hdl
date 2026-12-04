@@ -34,6 +34,23 @@ All notable changes and architectural milestones in `lambda-hdl` are documented 
   `outputSupport`.
 - 13 new entries in `make audit` (147 theorems).
 
+### Added — verified streaming components (`Protocols/Streaming.lean`)
+- `manchesterTx w`: a `w`-bit shift-register serializer with a Manchester encoder (IEEE 802.3:
+  `b ↦ [!b, b]`, LSB first). `manchesterTx_emits`: if `load` is high on cycle `t` with
+  `word = x` and low for the next `2 * w` cycles, then `tx` on cycle `t + 1 + k` is
+  `(manchester (bitsLSB x))[k]`, from any prior state.
+- `foldChecker w aw a0 stepE`: an accumulator that applies a step circuit to each word presented
+  with `valid`, restarts at `a0` on `clear`, and outputs `ok = (acc == expected)`.
+  `foldChecker_acc`: after a `clear`, the accumulator is `List.foldl f a0` over the words fed
+  since, and `ok` is that value compared with `expected`. `foldChecker_from_reset` gives the same
+  from the reset value. The circuit is related to `f` by `StepImpl stepE f`.
+- `outN` (output on cycle `n`, over `Support.stepN`), `stepN_add`, and `stepModule_plain` (one
+  step of a module without wires, memories or submodules, from `Support.stepModule_flat`).
+- `Examples/StreamingExamples.lean`: `manchesterTx8`, a 16-bit sum checker and a multiply-XOR
+  hash checker with their instantiated theorems; `#guard` simulations against the specs; checker
+  acceptance. `ManchesterTx8` and `FoldChecker8x16` are added to the difftest corpus.
+- 12 new entries in `make audit` (159 theorems).
+
 ## [0.18.0] — 2026-11-29
 
 A correctness and honesty release: backend bugs found by a review and by a new differential-testing
