@@ -27,8 +27,8 @@ def main():
             count += 1
         elif "does not depend on any axioms" in ln:
             count += 1
-    if count < 95:
-        sys.exit(f"[FAIL] Expected >= 95 audited theorems, got {count}!")
+    if count < 130:
+        sys.exit(f"[FAIL] Expected >= 130 audited theorems, got {count}!")
     print(f"=== AXIOM AUDIT PASS: {count} theorems verified with STRICT ALLOWLIST (propext / Classical.choice / Quot.sound ONLY)! ===")
 
 

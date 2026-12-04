@@ -111,3 +111,29 @@ import LambdaHDL
 #print axioms LambdaHDL.Settle.combRoundF_agreeOff
 #print axioms LambdaHDL.stepModule_eq_fast
 #print axioms LambdaHDL.stepModuleDomain_eq_fast
+
+-- Kernel-checked bit-blasting tactics (no Lean.ofReduceBool) and their tests
+#print axioms LambdaHDL.BitBlast.forall_lt_succ
+#print axioms LambdaHDL.BitBlast.eq_iff_bits
+#print axioms LambdaHDL.BitBlast.forall_bv_of_lt
+#print axioms LambdaHDL.BitBlast.nat_lt_succ_cases
+#print axioms LambdaHDL.BitBlast.bv1_cases
+#print axioms LambdaHDL.BitBlast.bv2_cases
+#print axioms LambdaHDL.BitBlast.bv3_cases
+#print axioms LambdaHDL.BitBlast.bv4_cases
+#print axioms LambdaHDL.Tests.BitBlast.nibbles_roundtrip
+#print axioms LambdaHDL.Tests.BitBlast.swap_bytes_twice
+#print axioms LambdaHDL.Tests.BitBlast.ushiftRight_eq_slice
+#print axioms LambdaHDL.Tests.BitBlast.shiftLeft_eq_slice
+#print axioms LambdaHDL.Tests.BitBlast.demorgan
+#print axioms LambdaHDL.Tests.BitBlast.xor_mask_cancel
+#print axioms LambdaHDL.Tests.BitBlast.byte_merge
+#print axioms LambdaHDL.Tests.BitBlast.hexpr_cat_slice
+#print axioms LambdaHDL.Tests.BitBlast.halves_determine
+#print axioms LambdaHDL.Tests.BitBlast.msb_cases
+#print axioms LambdaHDL.Tests.BitBlast.gray3_injective
+#print axioms LambdaHDL.Tests.BitBlast.popcount4_le
+#print axioms LambdaHDL.Tests.BitBlast.cases_keeps_hyps
+#print axioms LambdaHDL.Tests.BitBlast.bv2_cases_test
+#print axioms LambdaHDL.Tests.BitBlast.bv4_cases_test
+#print axioms LambdaHDL.Tests.BitBlast.bv_cases_one

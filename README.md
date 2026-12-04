@@ -49,7 +49,8 @@ level per selector bit. The entry function receives an address of type `BitVec w
 entry at the evaluated address for every environment. `HExpr.mux4` uses this construction.
 
 `make audit` checks every listed theorem depends only on `propext`, `Classical.choice` and
-`Quot.sound` (no `sorry`, no `native_decide`, no `bv_decide`). The main results and their scope:
+`Quot.sound` (no `sorry`, no `native_decide`, no `bv_decide`), and scans all Lean sources for
+those tactics (`scripts/trust_scan.py`). The main results and their scope:
 
 - `eval_opt`, `stepModule_opt_eq`, `runModule_opt_eq`: the expression optimizer preserves
   semantics of one module (its children are stepped unoptimized).
@@ -101,6 +102,15 @@ values, but asserting reset during a run has no effect in `stepModule`), blackbo
 (outputs read as zero), and multiple clocks in the pass theorems
 (`stepModuleDomain` exists, but no pass theorem is stated over it). Proofs about the cache and
 the dual-clock FIFO are SMT k-induction proofs over the emitted SMT2, not Lean theorems.
+
+### Kernel-checked bit-vector tactics
+
+`bv_bits`, `bv_bits_all` and `bv_cases x` (`LambdaHDL/Tactics/BitBlast.lean`) prove bit-vector
+goals without `bv_decide`, so the proofs pass the audit's allowlist: `bv_bits` splits an equation
+of literal width into one goal per bit, `bv_bits_all` also uses equations in the hypotheses, and
+`bv_cases x` enumerates a small `BitVec n`. `make audit` also lists every use of `bv_decide`,
+`native_decide`, `ofReduceBool`, `sorry` and `axiom` in the sources (currently none). See
+[docs/TACTICS.md](docs/TACTICS.md) for when to use which.
 
 ## Running it
 
@@ -170,6 +180,7 @@ shortlist in its parent chip and use routed timing for a physical design decisio
 - `LambdaHDL/Protocols/`, `LambdaHDL/Examples/` — the IP library and example designs, including
   backend regressions (`Examples/Regressions.lean`).
 - `LambdaHDL/Proofs/` — soundness proofs and the axiom audit.
+- `LambdaHDL/Tactics/`, `LambdaHDL/Tests/` — kernel-checked bit-vector tactics and their tests.
 - `LambdaHDL/DiffTest/` — random and directed design generators for `make difftest`.
 - `scripts/` — `lec.py`, `difftest.py`, the AI-loop evaluator, the ASIC flow.
 - `tt/` — the Tiny Tapeout project tree.
