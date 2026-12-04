@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from lambdahdl_cli.search import search
 
-from lambdahdl_cli.explore import dominates, run, verify
+from lambdahdl_cli.explore import ProofFailure, dominates, run, verify
 
 
 class TestExplore(unittest.TestCase):
@@ -64,6 +64,28 @@ def study : Study .bit := ⟨[], .litBit true, [⟨"bad", .litBit false, pretend
             self.assertEqual(replay["candidates"], report["candidates"])
             self.assertEqual(replay["pareto"], report["pareto"])
             self.assertEqual([a["status"] for a in replay["attempts"]], expected)
+
+    def test_incomplete_search_study_fails_before_model_call(self):
+        template = Path("examples/explore/Mux.lean")
+        base = """import LambdaHDL.Explore
+open LambdaHDL LambdaHDL.Explore
+def study : Study .bit := ⟨[], .litBit true, [⟨"same", .litBit true, fun _ => rfl⟩]⟩
+"""
+        tactic = 'macro "prove_candidate" : tactic => `(tactic| rfl)'
+        with tempfile.TemporaryDirectory() as tmp, patch("lambdahdl_cli.search.propose") as model:
+            root = Path(tmp)
+            study = root / "Incomplete.lean"
+            study.with_suffix(".search.json").write_text(template.with_suffix(".search.json").read_text())
+            cases = [(tactic, "Unknown identifier `propose`"),
+                     ("def propose (_ : List Nat) := HExpr.litBit true", "unknown tactic"),
+                     ("def propose := true\n" + tactic, "type mismatch")]
+            for hooks, diagnostic in cases:
+                with self.subTest(diagnostic=diagnostic):
+                    study.write_text(base + hooks + "\n")
+                    with self.assertRaises(ProofFailure) as err:
+                        search(study, root, None, model="test", endpoint="unused", trials=3, replay=None)
+                    self.assertIn(diagnostic.lower(), str(err.exception).lower())
+                    model.assert_not_called()
 
     def test_frontier(self):
         a = {"area": 1, "delay": 2}

@@ -154,8 +154,10 @@ For the mux, the model chooses the selector order, the data order and whether to
 tree or a one-hot decoder. Ollama receives those choices, the design description, previous
 attempts and costs. Its reply is a JSON configuration. LambdaHDL converts validated choices
 to integer indices and uses the study author's Lean code to construct the circuit and prove
-it. Failed proofs, invalid choices and duplicate attempts each consume a trial. Repeating a configuration skips the trial. If another configuration emits byte-identical
-RTL, it still passes the equivalence check and reuses its existing synthesis measurement. Use `--ollama-url` for a server other than the default
+it. Before requesting proposals, the CLI checks the builder’s type and that the proof tactic
+is available. Each model reply consumes one trial, including invalid choices and failed proofs.
+A repeated configuration consumes a trial without being evaluated again. A new configuration
+that emits byte-identical RTL passes the equivalence check and reuses the earlier measurement. Use `--ollama-url` for a server other than the default
 `http://localhost:11434`. The adapter uses Ollama's structured chat responses.
 [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
 

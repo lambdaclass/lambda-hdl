@@ -7,6 +7,15 @@ import urllib.request
 from .explore import ProofFailure, digest, emit, measure, pareto, run, verify
 
 
+# Elaborate the builder type and parse the proof tactic in the baseline driver, before any model call.
+STUDY_CHECKS = """
+private def checkSearchBuilder {t : LambdaHDL.HType} (_ : LambdaHDL.Explore.Study t)
+    (_ : List Nat → LambdaHDL.HExpr t) : Unit := ()
+example := checkSearchBuilder study propose
+example : Lean.MacroM (Lean.TSyntax `tactic) := `(tactic| prove_candidate)
+"""
+
+
 def load_space(source):
     path = source.with_suffix(".search.json")
     space = json.loads(path.read_text())
@@ -100,9 +109,9 @@ def search(source, out, liberty, *, model, endpoint, trials, replay):
     lines = replay.read_text().splitlines() if replay is not None else None
     if lines is not None and not lines:
         raise ValueError("the replay file contains no proposals")
-    work = run(source, out, liberty)
+    work = run(source, out, liberty, study_checks=STUDY_CHECKS)
     baseline = json.loads((work / "report.json").read_text())
-    body = (work / "Experiment.lean").read_text().removesuffix("\n#export_study study\n")
+    body = (work / "Experiment.lean").read_text().removesuffix(STUDY_CHECKS + "\n#export_study study\n")
     candidates = list(baseline["candidates"])
     report = {"model": model, "description": description, "parameters": choices,
               "baseline_report": "report.json", "attempts": [], "candidates": candidates, "pareto": pareto(candidates)}

@@ -89,11 +89,11 @@ def pareto(candidates):
             if not any(dominates(other["cost"], c["cost"]) for other in candidates)]
 
 
-def run(source, out, liberty):
+def run(source, out, liberty, *, study_checks=""):
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=out.resolve(), prefix="run-"))
     print(f"Experiment directory {work}", flush=True)
-    emit(work, source.read_text(), "study")
+    emit(work, source.read_text() + study_checks, "study")
     names = json.loads((work / "names.json").read_text())
     for i in range(1, len(names)):
         verify(work, i)
