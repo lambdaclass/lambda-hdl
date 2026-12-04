@@ -25,19 +25,21 @@ def main(argv=None):
     provider = explore.add_mutually_exclusive_group()
     provider.add_argument("--ollama", metavar="MODEL", help="ask a running Ollama model for proposals")
     provider.add_argument("--replay", metavar="FILE", type=Path, help="evaluate one JSON configuration per line offline")
-    explore.add_argument("--trials", type=positive, help="maximum proposals (default: 5 live, all for replay)")
+    provider.add_argument("--enumerate", action="store_true", help="evaluate every declared configuration in order")
+    explore.add_argument("--trials", type=positive, help="maximum proposals (default: 5 live, all offline)")
     explore.add_argument("--ollama-url", metavar="URL", help="Ollama base URL (default: http://localhost:11434)")
     args = parser.parse_args(argv)
     if args.ollama_url and not args.ollama:
         parser.error("--ollama-url requires --ollama")
-    if args.trials and not (args.ollama or args.replay):
-        parser.error("--trials requires --ollama or --replay")
+    searching = args.ollama or args.replay or args.enumerate
+    if args.trials and not searching:
+        parser.error("--trials requires --ollama, --replay, or --enumerate")
     try:
         subprocess.run(["lake", "build", "LambdaHDL"], check=True)
-        if args.ollama or args.replay:
+        if searching:
             success = search(args.study, args.out, args.liberty, model=args.ollama,
                              endpoint=args.ollama_url or "http://localhost:11434",
-                             trials=args.trials, replay=args.replay)
+                             trials=args.trials, replay=args.replay, exhaustive=args.enumerate)
             return 0 if success else 1
         run(args.study, args.out, args.liberty)
         return 0
