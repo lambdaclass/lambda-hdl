@@ -2,6 +2,55 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [Unreleased]
+
+### Added — kernel-checked bit-vector tactics
+- `LambdaHDL/Tactics/BitBlast.lean`: `bv_bits` (an equation of literal width, bit by bit),
+  `bv_bits_all` (propositional combinations, using equations in the hypotheses), `bv_cases x`
+  (enumerate a `BitVec n` with `n ≤ 10`, hypotheses rewritten) and `bv1_cases` … `bv4_cases`.
+  Proofs depend only on `propext`, `Classical.choice`, `Quot.sound`; no `Lean.ofReduceBool`.
+  Generalized from Plumb's `BitLemmas`, which removed `bv_decide` from its chip refinement.
+- `LambdaHDL/Tests/BitBlast.lean`: 15 tests, including failures that must be reported; all are in
+  `make audit` (threshold raised to 130).
+- `scripts/trust_scan.py`, run by `make audit`: lists every use of `bv_decide`, `native_decide`,
+  `decide +native`, `ofReduceBool`, `sorry` and `axiom` in the Lean sources, with file and line,
+  and fails on `sorry` and `axiom`. The library has none of them, so there were no `bv_decide`
+  proofs to convert.
+- `docs/TACTICS.md`: when to use these tactics instead of `bv_decide`.
+
+### Added — verified cone-of-influence analysis (`Proofs/Support.lean`)
+- `exprSupport`, `outputSupport m o`, `regSupport m r`: the `(name, type)` slots an expression,
+  an output or a register's next value reads, through the wires (a backward pass over a
+  topologically sorted wire list; otherwise a sound fallback that includes every slot the wires
+  mention).
+- Soundness against `stepModule` for flat modules (no memories, no submodules), any fuel:
+  `eval_eq_of_exprSupport`, `stepModule_output_support`, `stepModule_reg_support`.
+- `isolatedB m outs R I` and `noninterference`: if the check passes, two runs with the same `R`
+  registers at the start and the same `I` inputs on every cycle agree on `R` and on the outputs
+  `outs` on every cycle.
+- `Examples/SupportExample.lean`: a two-lane design where lane 1 reads lane 0. Lane 0's
+  isolation is proved by `decide` and `lane0_noninterference` follows; the same check for lane 1
+  is `false`. A `#guard` cross-checks `Check.combOutputSupport` (unproved) against
+  `outputSupport`.
+- 13 new entries in `make audit` (147 theorems).
+
+### Added — verified streaming components (`Protocols/Streaming.lean`)
+- `manchesterTx w`: a `w`-bit shift-register serializer with a Manchester encoder (IEEE 802.3:
+  `b ↦ [!b, b]`, LSB first). `manchesterTx_emits`: if `load` is high on cycle `t` with
+  `word = x` and low for the next `2 * w` cycles, then `tx` on cycle `t + 1 + k` is
+  `(manchester (bitsLSB x))[k]`, from any prior state.
+- `foldChecker w aw a0 stepE`: an accumulator that applies a step circuit to each word presented
+  with `valid`, restarts at `a0` on `clear`, and outputs `ok = (acc == expected)`.
+  `foldChecker_acc`: after a `clear`, the accumulator is `List.foldl f a0` over the words fed
+  since, and `ok` is that value compared with `expected`. `foldChecker_from_reset` gives the same
+  from the reset value. The circuit is related to `f` by `StepImpl stepE f`.
+- `outN` (output on cycle `n`, over `Support.stepN`), `stepN_add`, and `stepModule_plain` (one
+  step of a module without wires, memories or submodules, from `Support.stepModule_flat`).
+- `Examples/StreamingExamples.lean`: `manchesterTx8`, a 16-bit sum checker and a multiply-XOR
+  hash checker with their instantiated theorems; `#guard` simulations against the specs; checker
+  acceptance. `ManchesterTx8` and `FoldChecker8x16` are added to the difftest corpus.
+- 12 new entries in `make audit` (159 theorems).
+
 ## [0.18.0] — 2026-11-29
 
 A correctness and honesty release: backend bugs found by a review and by a new differential-testing

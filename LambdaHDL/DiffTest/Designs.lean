@@ -122,6 +122,8 @@ def shipped : List HDesign :=
     LambdaHDL.Examples.ULX3STop.ulx3sDemoSoCDesign,
     { top := "DualSkidTop", modules := [skidMod, dualSkidTop] },
     single contractGate,
-    { top := "ContractWrap", modules := [contractGate, contractWrap] } ]
+    { top := "ContractWrap", modules := [contractGate, contractWrap] },
+    single LambdaHDL.Examples.StreamingExamples.manchesterTx8,
+    single LambdaHDL.Examples.StreamingExamples.mixChecker ]
 
 end LambdaHDL.DiffTest.Designs

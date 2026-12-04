@@ -191,6 +191,7 @@ audit: build
 	@set -e; out=$$(lake env lean LambdaHDL/Proofs/Audit.lean 2>&1); \
 	printf '%s\n' "$$out"; \
 	printf '%s\n' "$$out" | python3 scripts/check_axioms.py
+	@python3 scripts/trust_scan.py --fail-on sorry,axiom
 
 regress: gen
 	@echo "=== Backend Bug Regression Suite (Lean reference vs Verilator / firtool / CppSim / z3; fail-closed) ==="
