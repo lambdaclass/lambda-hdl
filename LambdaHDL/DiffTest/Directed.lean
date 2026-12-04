@@ -118,9 +118,24 @@ def dirRamInitData : HModule :=
     name := "DirRamInitData"
     mems := dirRamInit.mems.map (fun (md : MemDecl) => { md with initData := #[0x11, 0x22, 0x33, 0x44] }) }
 
+/-- Wires and registers named after SystemVerilog keywords (`expect`, `logic`, `buf`, `table`):
+    the direct SV emitter escapes them (`_sv_expect`, …) and firtool renames them; every backend
+    must still match the Lean trace. (Keyword *port* names are rejected by the checker.) -/
+def dirKeywordInternals : HModule :=
+  { name := "DirKeywordInternals"
+    inputs := [{ name := "x", ty := .bv 8 }, { name := "en", ty := .bit }]
+    wires := [{ name := "expect", ty := .bv 8, expr := .bvXor (bv 8 "x") (bv 8 "logic") },
+              { name := "table", ty := .bit, expr := .bAnd (bit "en") (bit "buf") }]
+    regs := [{ name := "logic", ty := .bv 8, init := 0#8 }, { name := "buf", ty := .bit, init := false }]
+    rules := [{ name := "upd", guard := bit "en",
+                updates := [.setReg "logic" (.bv 8) (.bvAdd (bv 8 "expect") (.litBV 1#8)),
+                            .setReg "buf" .bit (.bNot (bit "buf"))] }]
+    outputs := [{ name := "y", ty := .bv 8, expr := bv 8 "expect" },
+                { name := "t", ty := .bit, expr := bit "table" }] }
+
 def cases : List HDesign :=
   [dirVecIdxMod, dirNarrowIdx, dirAssertLowRst, dirRamInit, dirW1Ext,
-   dirCombChain, dirStrb8, dirHugeShr, dirLut].map fun m => { top := m.name, modules := [m] }
+   dirCombChain, dirStrb8, dirHugeShr, dirLut, dirKeywordInternals].map fun m => { top := m.name, modules := [m] }
 
 /-- Directed designs that `Check.checkDesign` MUST reject (constructs no backend can emit
     portably); `lambda-hdl-difftest` fails if any of them is accepted. -/

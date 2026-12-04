@@ -199,6 +199,8 @@ shortlist in its parent chip and use routed timing for a physical design decisio
 - `LambdaHDL/Protocols/`, `LambdaHDL/Examples/` — the IP library and example designs, including
   backend regressions (`Examples/Regressions.lean`).
 - `LambdaHDL/Proofs/` — soundness proofs and the axiom audit.
+- `LambdaHDL/Core/Keywords.lean` — SystemVerilog reserved words: rejected by the checker as
+  port, clock/reset, memory, instance and module names; escaped by the SV emitter elsewhere.
 - `LambdaHDL/Tactics/`, `LambdaHDL/Tests/` — kernel-checked bit-vector tactics and their tests.
 - `LambdaHDL/DiffTest/` — random and directed design generators for `make difftest`.
 - `scripts/` — `lec.py`, `difftest.py`, the AI-loop evaluator, the ASIC flow.

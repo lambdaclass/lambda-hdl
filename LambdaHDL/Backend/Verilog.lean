@@ -1,6 +1,7 @@
 import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
+import LambdaHDL.Core.Keywords
 
 /-!
 # Standalone Hierarchical SystemVerilog Emitter (`LambdaHDL.Backend.Verilog`)
@@ -43,20 +44,11 @@ private def clog2 (n : Nat) : Nat :=
 private def isPow2 (n : Nat) : Bool :=
   n > 0 && (n &&& (n - 1)) == 0
 
-private def svReservedKeywords : List String :=
-  ["buf", "bufif0", "bufif1", "not", "notif0", "notif1", "and", "nand", "or", "nor",
-   "xor", "xnor", "wire", "reg", "logic", "bit", "byte", "int", "integer", "signed",
-   "unsigned", "input", "output", "inout", "module", "endmodule", "assign", "always",
-   "always_ff", "always_comb", "initial", "begin", "end", "if", "else", "case",
-   "default", "for", "while", "repeat", "forever", "function", "task", "return",
-   "parameter", "localparam", "genvar", "generate", "endgenerate", "struct", "enum",
-   "typedef", "union", "package", "import", "export", "interface", "class", "void",
-   "string", "const", "static", "automatic", "ref", "var", "type", "edge", "posedge",
-   "negedge", "time", "real", "event", "table", "primitive", "config", "assert"]
-
-/-- Escape SystemVerilog reserved keywords (such as `buf`, `not`, `and`) safely. -/
+/-- Escape SystemVerilog reserved keywords (such as `buf`, `not`, `expect`) in wire and register
+    names: `kw` becomes `_sv_kw`. Uses the full IEEE 1800-2017 list (`Keywords.svKeywords`);
+    port, memory and instance names that are keywords are rejected by `Check.checkModule`. -/
 def svIdent (name : String) : String :=
-  if svReservedKeywords.contains name then s!"_sv_{name}" else name
+  if Keywords.isSVKeyword name then s!"_sv_{name}" else name
 
 /-- Flattened scalar port declarations for any `HType` (matches `firtool` `_0`, `_1`, ... ABI). -/
 private def flattenPorts (dir : String) (baseName : String) : HType → List String
