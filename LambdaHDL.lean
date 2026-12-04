@@ -1,4 +1,5 @@
 import LambdaHDL.Core.Type
+import LambdaHDL.Explore
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
 import LambdaHDL.Core.Refinement

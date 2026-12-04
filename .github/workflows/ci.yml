@@ -31,6 +31,8 @@ jobs:
           restore-keys: lake-${{ runner.os }}-
       - name: Build, audit axioms, generate artifacts, run firtool
         run: nix develop --command make audit firtool
+      - name: Proved rewiring and exploration regression tests
+        run: nix develop --command python3 scripts/test_explore.py
       - name: Emitter differential tests vs. Lean semantics (difftest)
         run: nix develop --command make -o build difftest
       - uses: actions/upload-artifact@v4
