@@ -113,11 +113,37 @@ make all          # build, audit, generate, firtool, C++ sim, Verilator, Z3, LEC
 make pnr          # ECP5 synthesis, gate-level LEC, nextpnr place & route
 make bitstream    # ULX3S (ECP5-85F) bitstream for the demo SoC
 make ai_loop      # verified PPA sweep: candidates must pass LEC against the Lean reference
+make explore      # compare three proved implementations of the same mux
 make yosys        # Xilinx 7-series synthesis reports
 make tt           # Tiny Tapeout project tree in tt/ (cocotb test against the Lean trace)
 nix develop .#asic --command make asic   # sky130 hardening with LibreLane: GDS, DRC, LVS, STA
 DIFFTEST_N=300 make difftest             # deeper random differential run
 ```
+
+## Exploring equivalent circuits
+
+Run `make explore` in the Nix dev shell. The [mux example](examples/explore/Mux.lean)
+uses a priority chain as its reference. One alternative uses a balanced tree and another
+swaps the two select wires and exchanges data inputs 1 and 2. Every alternative carries
+a Lean proof of equal output for all input environments.
+
+To try a design, copy the example and define a top-level `study : Study t` with a common
+input interface, one combinational reference expression and named alternatives.
+From the repository root, run:
+
+```bash
+python3 scripts/explore.py MyStudy.lean
+python3 scripts/explore.py MyStudy.lean --liberty corner.lib --out gen/my-study
+```
+
+The driver audits the transitive axioms of the study, checks port references, emits RTL
+and asks Yosys SAT to compare each alternative with the reference over all defined input
+values. Every comparison must pass before synthesis starts. Each run directory keeps the
+Lean driver, RTL, Yosys scripts, logs and a JSON report with tool versions and hashes.
+With generic gates the metrics are cell count and logic depth. A Liberty run reports
+library cell area and ABC's estimated delay in picoseconds. The Pareto frontier retains
+ties and every design for which improving one metric would cost the other. Rerun the
+shortlist in its parent chip and use routed timing for a physical design decision.
 
 ## Flows
 
