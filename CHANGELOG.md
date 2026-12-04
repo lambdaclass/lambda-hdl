@@ -11,12 +11,28 @@ All notable changes and architectural milestones in `lambda-hdl` are documented 
   Proofs depend only on `propext`, `Classical.choice`, `Quot.sound`; no `Lean.ofReduceBool`.
   Generalized from Plumb's `BitLemmas`, which removed `bv_decide` from its chip refinement.
 - `LambdaHDL/Tests/BitBlast.lean`: 15 tests, including failures that must be reported; all are in
-  `make audit` (134 theorems, threshold raised to 130).
+  `make audit` (threshold raised to 130).
 - `scripts/trust_scan.py`, run by `make audit`: lists every use of `bv_decide`, `native_decide`,
   `decide +native`, `ofReduceBool`, `sorry` and `axiom` in the Lean sources, with file and line,
   and fails on `sorry` and `axiom`. The library has none of them, so there were no `bv_decide`
   proofs to convert.
 - `docs/TACTICS.md`: when to use these tactics instead of `bv_decide`.
+
+### Added — verified cone-of-influence analysis (`Proofs/Support.lean`)
+- `exprSupport`, `outputSupport m o`, `regSupport m r`: the `(name, type)` slots an expression,
+  an output or a register's next value reads, through the wires (a backward pass over a
+  topologically sorted wire list; otherwise a sound fallback that includes every slot the wires
+  mention).
+- Soundness against `stepModule` for flat modules (no memories, no submodules), any fuel:
+  `eval_eq_of_exprSupport`, `stepModule_output_support`, `stepModule_reg_support`.
+- `isolatedB m outs R I` and `noninterference`: if the check passes, two runs with the same `R`
+  registers at the start and the same `I` inputs on every cycle agree on `R` and on the outputs
+  `outs` on every cycle.
+- `Examples/SupportExample.lean`: a two-lane design where lane 1 reads lane 0. Lane 0's
+  isolation is proved by `decide` and `lane0_noninterference` follows; the same check for lane 1
+  is `false`. A `#guard` cross-checks `Check.combOutputSupport` (unproved) against
+  `outputSupport`.
+- 13 new entries in `make audit` (147 theorems).
 
 ## [0.18.0] — 2026-11-29
 

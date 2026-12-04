@@ -65,6 +65,12 @@ This file lists known gaps, roughly in priority order. It replaces the older
 7. **Hierarchical SMT2.** The hierarchical emitters order child instances as whole units, so a
    design that feeds an instance's output back into its own input (legal at port level) is refused.
 
+8. **Support analysis is flat and per signal.** `Support.noninterference` covers modules without
+   memories or submodules. Extending it to `combLUT` reads and child instances needs the settle
+   loop of `stepModule` in the proof (a closed set is kept by every round, so the argument
+   carries over, at the price of also requiring agreement on internal slots). Per-bit supports
+   would need a bit-level dependency function for every `HExpr` operator.
+
 ## Flows
 
 - Run the generated XDC and the HBM port list through Vivado; regenerate the HBM ports from the IP
