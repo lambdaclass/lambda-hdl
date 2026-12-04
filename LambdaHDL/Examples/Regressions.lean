@@ -271,6 +271,35 @@ private def withChild (top : String) (child : HModule) (childPorts : List PortDe
         outputs := [{ name := "y", ty := .bv 4, expr := bvRef 4 "x" }] }] }
 
 def rejections : List (String × HDesign × String) := [
+  ("SV keyword as input port (`expect`, found by difftest)", single
+      { name := "RejKwInput", inputs := [inBV "expect" 4]
+        outputs := [{ name := "y", ty := .bv 4, expr := bvRef 4 "expect" }] },
+    "input port 'expect' is a SystemVerilog keyword"),
+  ("SV keyword as output port", single
+      { name := "RejKwOutput", inputs := [inBV "x" 4]
+        outputs := [{ name := "output", ty := .bv 4, expr := bvRef 4 "x" }] },
+    "output port 'output' is a SystemVerilog keyword"),
+  ("SV keyword as memory", single
+      { name := "RejKwMem", inputs := [inBV "a" 2]
+        mems := [{ name := "table", kind := .combLUT, addrWidth := 2, dataWidth := 2, rAddr := bvRef 2 "a",
+                   wEn := .litBit false, wAddr := lit 2 0, wData := lit 2 0, initData := #[1, 2, 3, 0] }]
+        outputs := [{ name := "o", ty := .bv 2, expr := bvRef 2 "table_rdata" }] },
+    "memory 'table' is a SystemVerilog keyword"),
+  ("SV keyword as submodule instance", { top := "RejKwInst", modules := [passChild,
+      { name := "RejKwInst", inputs := [inBV "x" 4]
+        submods := [{ instName := "class", moduleName := "RejPassChild",
+                      inWires := [{ portName := "i", ty := .bv 4, expr := bvRef 4 "x" }],
+                      outPorts := [{ name := "o", ty := .bv 4 }] }]
+        outputs := [{ name := "y", ty := .bv 4, expr := bvRef 4 "class_o" }] }] },
+    "submodule instance 'class' is a SystemVerilog keyword"),
+  ("SV keyword as clock name", single
+      { name := "RejKwClock", domain := { clkName := "edge" }, inputs := [inBV "x" 4]
+        outputs := [{ name := "y", ty := .bv 4, expr := bvRef 4 "x" }] },
+    "clock 'edge' is a SystemVerilog keyword"),
+  ("SV keyword as module name", single
+      { name := "module", inputs := [inBV "x" 4]
+        outputs := [{ name := "y", ty := .bv 4, expr := bvRef 4 "x" }] },
+    "module 'module' is a SystemVerilog keyword"),
   ("comb cycle through submodule", { top := "RejSubCycle", modules := [passChild,
       { name := "RejSubCycle", inputs := [inBV "x" 4]
         submods := [{ instName := "u", moduleName := "RejPassChild",

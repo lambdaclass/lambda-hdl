@@ -3,6 +3,7 @@ import Std.Data.HashSet
 import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
+import LambdaHDL.Core.Keywords
 
 /-!
 # Static Well-Formedness & Elaboration Linter (`LambdaHDL.Core.Check`)
@@ -364,6 +365,27 @@ private def checkNoZeroWidth (m : HModule) : Except String Unit := do
   for a in m.assumes do if exprHasZeroWidth a.cond then bad s!"assume '{a.name}'"
   for c in m.covers do if exprHasZeroWidth c.cond then bad s!"cover '{c.name}'"
 
+/-- Names of `m` that must not be SystemVerilog keywords: the module name, its ports and its
+    clocks and resets (the interface: renaming them would change the port list, and the direct
+    emitter and `firtool` would rename them differently), and the memory and instance names,
+    which both SV emitters write verbatim. Wires and registers are not listed: the direct
+    emitter escapes them (`Verilog.svIdent`) and they are not visible outside the module. -/
+def interfaceNames (m : HModule) : List (String × String) :=
+  [("module", m.name)] ++
+  m.inputs.map (fun p => ("input port", p.name)) ++
+  m.outputs.map (fun o => ("output port", o.name)) ++
+  m.mems.map (fun mem => ("memory", mem.name)) ++
+  m.submods.map (fun s => ("submodule instance", s.instName)) ++
+  m.blackboxes.map (fun b => ("blackbox instance", b.instName)) ++
+  m.allDomains.flatMap (fun d => [("clock", d.clkName), ("reset", d.rstName)])
+
+/-- Reject interface, memory and instance names that are SystemVerilog keywords
+    (`Keywords.svKeywords`). -/
+def checkNoKeywordNames (m : HModule) : Except String Unit := do
+  for (kind, nm) in interfaceNames m do
+    if Keywords.isSVKeyword nm then
+      throw s!"[{m.name}] {kind} '{nm}' is a SystemVerilog keyword; rename it (e.g. '{nm}_i')"
+
 /-- Statically check a single `HModule` for well-formedness. -/
 def checkModule (m : HModule) (lookupMod : String → Option HModule := fun _ => none)
     (fuel : Nat := 16) : Except String Unit := do
@@ -372,6 +394,7 @@ def checkModule (m : HModule) (lookupMod : String → Option HModule := fun _ =>
   if !topSortedB m.wires then
     throw (forwardRefMsg m.name m.wires)
   checkNoZeroWidth m
+  checkNoKeywordNames m
   let scope := moduleSymbolTable m
   let allNames := scope.map (·.1)
   if let some dup := findDup allNames then

@@ -4,6 +4,20 @@ All notable changes and architectural milestones in `lambda-hdl` are documented 
 
 ## [Unreleased]
 
+### Fixed — SystemVerilog keywords as names
+- The direct SV emitter escaped only 81 of the 248 SystemVerilog keywords, so a signal named
+  `expect` was written verbatim and Verilator rejected the module (found by difftest on a fold
+  checker port). The keyword list is now complete (IEEE 1800-2017 Annex B,
+  `Core/Keywords.lean`) and shared by the checker and the emitter.
+- `Check.checkModule` rejects keywords as module, input/output port, clock/reset, memory and
+  instance names. Escaping those would change the module's interface, and the two SV flows
+  escape differently (direct SV `_sv_expect`, `firtool` its own renaming). Wires and registers
+  keep being escaped (`_sv_kw`), which is invisible outside the module; `GuardedFIFO*`'s `buf`
+  register is an existing user of that.
+- Tests: 6 rejection regressions (`make regress`), `Tests/Keywords.lean` (keyword list,
+  look-alike names accepted, internal keyword names accepted and escaped), and the directed
+  difftest case `DirKeywordInternals` (keyword-named wires and registers, all backends).
+
 ### Added — kernel-checked bit-vector tactics
 - `LambdaHDL/Tactics/BitBlast.lean`: `bv_bits` (an equation of literal width, bit by bit),
   `bv_bits_all` (propositional combinations, using equations in the hypotheses), `bv_cases x`

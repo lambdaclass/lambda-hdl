@@ -1,6 +1,7 @@
 import LambdaHDL.Core.Type
 import LambdaHDL.Tactics.BitBlast
 import LambdaHDL.Tests.BitBlast
+import LambdaHDL.Tests.Keywords
 import LambdaHDL.Explore
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
