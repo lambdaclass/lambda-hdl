@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lambdahdl-cli"
+version = "0.1.0"
+description = "Explore and verify LambdaHDL circuit implementations"
+requires-python = ">=3.10"
+
+[project.scripts]
+lambda-hdl = "lambdahdl_cli.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "scripts"}
+packages = ["lambdahdl_cli"]

@@ -142,37 +142,99 @@ make all          # build, audit, generate, firtool, C++ sim, Verilator, Z3, LEC
 make pnr          # ECP5 synthesis, gate-level LEC, nextpnr place & route
 make bitstream    # ULX3S (ECP5-85F) bitstream for the demo SoC
 make ai_loop      # verified PPA sweep: candidates must pass LEC against the Lean reference
-make explore      # compare three proved implementations of the same mux
 make yosys        # Xilinx 7-series synthesis reports
 make tt           # Tiny Tapeout project tree in tt/ (cocotb test against the Lean trace)
 nix develop .#asic --command make asic   # sky130 hardening with LibreLane: GDS, DRC, LVS, STA
 DIFFTEST_N=300 make difftest             # deeper random differential run
 ```
 
-## Exploring equivalent circuits
+## Explore hardware with the CLI
 
-Run `make explore` in the Nix dev shell. The [mux example](examples/explore/Mux.lean)
-uses a priority chain as its reference. One alternative uses a balanced tree and another
-swaps the two select wires and exchanges data inputs 1 and 2. Every alternative carries
-a Lean proof of equal output for all input environments.
-
-To try a design, copy the example and define a top-level `study : Study t` with a common
-input interface, one combinational reference expression and named alternatives.
-From the repository root, run:
+From a LambdaHDL checkout, enter the Nix dev shell. It puts `lambda-hdl`, Lean and Yosys
+on your path. The first run builds the Lean library. In a Python environment with the same
+hardware tools on your path, `python3 -m pip install -e .` also installs the CLI.
 
 ```bash
-python3 scripts/explore.py MyStudy.lean
-python3 scripts/explore.py MyStudy.lean --liberty corner.lib --out gen/my-study
+nix develop
+lambda-hdl explore --help
+lambda-hdl explore examples/explore/Mux.lean
 ```
 
-The driver audits the transitive axioms of the study, checks port references, emits RTL
-and asks Yosys SAT to compare each alternative with the reference over all defined input
-values. Every comparison must pass before synthesis starts. Each run directory keeps the
-Lean driver, RTL, Yosys scripts, logs and a JSON report with tool versions and hashes.
-With generic gates the metrics are cell count and logic depth. A Liberty run reports
-library cell area and ABC's estimated delay in picoseconds. The Pareto frontier retains
-ties and every design for which improving one metric would cost the other. Rerun the
-shortlist in its parent chip and use routed timing for a physical design decision.
+A study fixes the circuit's input ports and a reference function. You can change the
+implementation and ask two independent questions. Does it give the same output on every
+input? What does it cost after synthesis? The included four-way mux starts with a priority
+chain and compares two balanced trees. Swapping the selector wires changes which data
+input is selected. Exchanging data inputs 1 and 2 at the same time restores the original
+function. This is a permutation and its inverse at work on a real circuit.
+
+### Run a model-guided search
+
+The CLI can ask a local Ollama model to choose settings, prove each proposed design, and
+feed verification results and measured costs into its next choice. Start Ollama, use
+`ollama list` to find an installed model, and pass its name to the CLI. This example uses
+`qwen3:8b`.
+
+```bash
+lambda-hdl explore examples/explore/Mux.lean --ollama qwen3:8b --trials 5
+lambda-hdl explore examples/explore/Mux.lean --ollama qwen3:8b --trials 5 --liberty corner.lib
+```
+
+For the mux, the model chooses the selector order, the data order and whether to use a mux
+tree or a one-hot decoder. Ollama receives those choices, the design description, previous
+attempts and costs. Its reply is a JSON configuration. LambdaHDL converts validated choices
+to integer indices and uses the study author's Lean code to construct the circuit and prove
+it. Before requesting proposals, the CLI checks the builder’s type and that the proof tactic
+is available. Each model reply consumes one trial, including invalid choices and failed proofs.
+A repeated configuration consumes a trial without being evaluated again. A new configuration
+that emits byte-identical RTL passes the equivalence check and reuses the earlier measurement. Use `--ollama-url` for a server other than the default
+`http://localhost:11434`. The adapter uses Ollama's structured chat responses.
+[Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+
+### Reproduce a search
+
+Run the included two proposals offline, or pass the `proposals.jsonl` from an earlier
+run. Any model or external search tool can produce this JSON Lines format.
+
+```bash
+lambda-hdl explore examples/explore/Mux.lean --replay examples/explore/Mux.proposals.jsonl
+```
+
+The first proposal swaps only the selector wires and fails its proof. The second swaps
+the corresponding data inputs as well and implements selection with a one-hot decoder.
+It enters the comparison if Lean checks its proof and Yosys SAT verifies the emitted RTL
+against the fixed reference for every defined input. The CLI exits successfully when at
+least one search proposal passes. A failed tool invocation also exits with an error.
+
+Each invocation creates a fresh directory under `gen/explore` or `--out DIR`.
+`report.json` records the baseline, tool versions and hashes. `search.json` records
+attempts, diagnostics, verified costs and the Pareto frontier. Each trial retains its
+generated Lean driver and the logs from the stages it reached. For live trials it also
+saves the request context and raw reply. Replaying the proposals with the same tools,
+study and Liberty file lets you compare results independently of the model.
+
+By default the two costs are generic gate count and logic depth. With `--liberty` they
+are library cell area and ABC's estimated delay in picoseconds. The frontier includes
+each verified design for which no measured alternative matches or beats both costs
+while improving at least one. Ties stay visible. For a chip decision, rerun promising
+candidates inside their parent design and compare routed timing at the required corners.
+
+### Define a study for your own circuit
+
+1. Copy the [mux study](examples/explore/Mux.lean) and define `study : Study t`.
+   Give it one combinational reference expression, common ports and named alternatives
+   with proofs. Ordinary `lambda-hdl explore MyStudy.lean` uses these definitions alone.
+2. For model search, add a [sibling parameter file](examples/explore/Mux.search.json)
+   named `MyStudy.search.json`. Give each ordered parameter a name and a list of choices.
+   Implement `propose : List Nat → HExpr t`. It receives the zero-based choice indices in
+   parameter declaration order. It can build a new expression for each combination.
+3. Define a Lean tactic macro named `prove_candidate` for the goal
+   `∀ env, (propose settings).eval env = study.reference.eval env`. The driver specializes
+   the goal to each proposal and audits its transitive axioms. Start with a known-good
+   proposal and a deliberate wiring error to exercise the proof before spending model calls.
+
+The current study boundary is a single combinational output. A timing contract that spans
+clock cycles needs a sequential proof. For a small search space, enumerate the combinations
+and use that result as a baseline when assessing a model's search quality.
 
 ## Flows
 
