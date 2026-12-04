@@ -30,6 +30,7 @@ import LambdaHDL.Protocols.Cache
 import LambdaHDL.Protocols.Peripherals
 import LambdaHDL.Protocols.AsyncFIFO
 import LambdaHDL.Protocols.Xilinx
+import LambdaHDL.Protocols.Streaming
 import LambdaHDL.Sim.VCD
 import LambdaHDL.Sim.SMTVCD
 import LambdaHDL.Proofs.Soundness
@@ -52,3 +53,5 @@ import LambdaHDL.Examples.WideMulPipe
 import LambdaHDL.Examples.XilinxUltraScale
 import LambdaHDL.Examples.Regressions
 import LambdaHDL.Examples.SupportExample
+
+import LambdaHDL.Examples.StreamingExamples

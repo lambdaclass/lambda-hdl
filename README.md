@@ -17,7 +17,8 @@ is neither, so you can decide how much to trust a given result.
 - **Backends.** Direct SystemVerilog, FIRRTL 4 (compiled with CIRCT `firtool`), a C++17
   simulator with arbitrary-width integers, SMT-LIB2 (BMC, k-induction, CHC for Z3 Spacer,
   trace-equivalence checks), VCD, and SDC/XDC constraints.
-- **Library.** Skid buffers, guarded FIFOs, a round-robin arbiter, a dual-clock Gray-code FIFO,
+- **Library.** Skid buffers, guarded FIFOs, a round-robin arbiter, a Manchester serializer, a
+  streaming fold checker, a dual-clock Gray-code FIFO,
   AXI4 / AXI4-Lite / AXI4-Stream blocks, UART TX, SPI master, a direct-mapped write-through cache,
   Xilinx UltraScale+ primitive wrappers (URAM288, RAMB36E2, DSP48E2, an HBM AXI port).
 
@@ -103,6 +104,14 @@ those tactics (`scripts/trust_scan.py`). The main results and their scope:
   bit. `Examples/SupportExample.lean` proves a two-lane design's lane 0 independent of lane 1 by
   `decide`. `Check.combOutputSupport`, the checker's hierarchical analysis, is not proved; the
   example cross-checks it against `outputSupport`.
+- `manchesterTx_emits`, `foldChecker_acc` (`Protocols/Streaming.lean`), for any width:
+  `manchesterTx w` is a shift-register serializer with a Manchester encoder. After `load` with
+  `word = x`, its `tx` output on the next `2 * w` cycles is `manchester (bitsLSB x)`, one
+  half-bit per cycle, LSB first, IEEE 802.3 polarity. `foldChecker w aw a0 stepE` folds a step
+  circuit over the words presented with `valid`. After a `clear`, its accumulator is
+  `List.foldl f a0` over those words and `ok` compares it with `expected`. The circuit is tied to
+  the Lean function `f` by a `StepImpl` hypothesis. Instances (8-bit serializer, 16-bit sum and
+  multiply-XOR hash) are in `Examples/StreamingExamples.lean` and in the difftest corpus.
 - Smaller facts: Gray-code round trips and one-bit adjacency, AXI ID widening round trips, EHR
   one-rule-at-a-time soundness, rule commutation for disjoint writes, the round-robin arbiter's
   grant property, typed-submodule port checks.
