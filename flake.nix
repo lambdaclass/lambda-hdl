@@ -41,7 +41,7 @@
               installPhase = "mkdir -p $out && cp -R lean-4.32.1-${asset.name}/. $out/";
             };
 
-          cli = pkgs.python3Packages.buildPythonApplication {
+          cli = pkgs.python3Packages.buildPythonPackage {
             pname = "lambdahdl-cli";
             version = "0.1.0";
             pyproject = true;
@@ -53,7 +53,6 @@
             pythonImportsCheck = [ "lambdahdl_cli.cli" ];
           };
           basePackages = with pkgs; [
-            cli
             leanRelease
             circt       # firtool 1.163.0 + arcilator: industrial FIRRTL -> SV / LLVM-JIT
             verilator
@@ -66,8 +65,8 @@
             gcc
             gnumake
             git
-            # Python + cocotb 2.x for the Tiny Tapeout testbench (`make tt`), PyYAML for info.yaml checks
-            (python3.withPackages (ps: with ps; [ cocotb pytest pyyaml ]))
+            # Keep the CLI, cocotb and PyYAML on the same dev-shell interpreter.
+            (python3.withPackages (ps: with ps; [ cocotb pytest pyyaml cli ]))
           ];
           # Open-source sky130 ASIC hardening (`nix develop .#asic --command make asic`). Kept out of
           # the default shell so the main CI does not download OpenROAD / KLayout / Magic.
