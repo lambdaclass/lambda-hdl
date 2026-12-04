@@ -1,9 +1,8 @@
-import Std.Data.HashMap
-import Std.Data.HashSet
 import LambdaHDL.Core.Type
 import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
 import LambdaHDL.Core.Keywords
+import LambdaHDL.Core.CheckSupport
 
 /-!
 # Static Well-Formedness & Elaboration Linter (`LambdaHDL.Core.Check`)
@@ -17,7 +16,10 @@ hardware bugs BEFORE emitting FIRRTL/SystemVerilog/C++:
 5. Submodule hierarchy mismatches (child module exists, input/output port names & types match exactly!)
 
 Because `checkModule` / `checkDesign` are pure Lean functions, you can verify
-`theorem myDesign_wf : checkDesign myDesign = .ok () := by decide` right in Lean!
+`theorem myDesign_wf : checkDesign myDesign = .ok () := rfl` right in Lean: the kernel
+evaluates the checker. The combinational-support and cycle analysis (`Core/CheckSupport.lean`)
+is defined over association lists; compiled code runs an equal `Std.HashMap` version
+(`@[csimp]`).
 -/
 
 namespace LambdaHDL.Check
@@ -139,7 +141,7 @@ def _root_.LambdaHDL.HType.hasZeroWidth : HType → Bool
   | .vec n el => n == 0 || el.hasZeroWidth
 
 /-- Does any (sub-)expression of `e` (including its own result type) have zero width? -/
-partial def exprHasZeroWidth {t : HType} (e : HExpr t) : Bool :=
+def exprHasZeroWidth {t : HType} (e : HExpr t) : Bool :=
   t.hasZeroWidth || (match e with
     | .litBit _ => false
     | .litBV _ => false
@@ -170,102 +172,6 @@ partial def exprHasZeroWidth {t : HType} (e : HExpr t) : Bool :=
     | .vecLit (n := n) elems => (List.finRange n).any fun i => exprHasZeroWidth (elems i)
     | .vecIdx _ v ix => exprHasZeroWidth v || exprHasZeroWidth ix)
 
-/-- Combinational support of a module's outputs: for every output port, the list of input ports
-    it depends on WITHOUT crossing a register or `syncBRAM` latch (through wires, `combLUT` reads,
-    and recursively through child submodules). Unknown children (or exhausted `fuel`) are treated
-    conservatively: every child output depends on every child input.
-    Uses `Std.HashMap`/`Std.HashSet`, per-child-module memoization, and Gauss-Seidel early-exit
-    fixed-point iteration so large hierarchical designs (e.g. 4-core GPU SoCs) run in milliseconds. -/
-def combOutputSupport (fuel : Nat) (lookupMod : String → Option HModule) (m : HModule) :
-    List (String × List String) := Id.run do
-  -- Memoize child module support once per distinct `moduleName`
-  let mut childCache : Std.HashMap String (Std.HashMap String (List String)) := {}
-  if let fuel' + 1 := fuel then
-    for sub in m.submods do
-      if !childCache.contains sub.moduleName then
-        if let some cm := lookupMod sub.moduleName then
-          let sup := combOutputSupport fuel' lookupMod cm
-          let mut sm : Std.HashMap String (List String) := {}
-          for (o, ps) in sup do sm := sm.insert o ps
-          childCache := childCache.insert sub.moduleName sm
-  let childSupport (sub : SubModInst) (outPort : String) : List String :=
-    match fuel with
-    | 0 => sub.inWires.map (·.portName)
-    | _ + 1 =>
-      match childCache.get? sub.moduleName with
-      | none => sub.inWires.map (·.portName)
-      | some sm => sm.getD outPort []
-  -- node := (name, deduplicated referenced signal names)
-  let mut nodes : Array (String × Array String) := #[]
-  for w in m.wires do
-    nodes := nodes.push (w.name, (w.expr.freeRefs.map (·.1)).eraseDups.toArray)
-  for mem in m.mems do
-    if mem.kind == .combLUT then
-      nodes := nodes.push (mem.name ++ "_rdata", (mem.rAddr.freeRefs.map (·.1)).eraseDups.toArray)
-      for rp in mem.extraReads do
-        nodes := nodes.push (s!"{mem.name}_{rp.suffix}_rdata", (rp.rAddr.freeRefs.map (·.1)).eraseDups.toArray)
-  for sub in m.submods do
-    for op in sub.outPorts do
-      let ports := childSupport sub op.name
-      let refs := (sub.inWires.filter fun iw => ports.contains iw.portName).flatMap fun iw =>
-        iw.expr.freeRefs.map (·.1)
-      nodes := nodes.push (sub.instName ++ "_" ++ op.name, refs.eraseDups.toArray)
-  let mut inputSet : Std.HashSet String := {}
-  for p in m.inputs do inputSet := inputSet.insert p.name
-  let mut tbl : Std.HashMap String (Std.HashSet String) := {}
-  for _ in [0 : nodes.size + 1] do
-    let mut changed := false
-    for (nm, refs) in nodes do
-      let prev := tbl.getD nm {}
-      let mut cur := prev
-      for r in refs do
-        if inputSet.contains r then
-          cur := cur.insert r
-        else if let some ds := tbl.get? r then
-          for d in ds do cur := cur.insert d
-      if cur.size != prev.size then
-        tbl := tbl.insert nm cur
-        changed := true
-    if !changed then break
-  let mut res : List (String × List String) := []
-  for o in m.outputs do
-    let mut acc : Std.HashSet String := {}
-    for (r, _) in o.expr.freeRefs do
-      if inputSet.contains r then
-        acc := acc.insert r
-      else if let some ds := tbl.get? r then
-        for d in ds do acc := acc.insert d
-    res := (o.name, acc.toList) :: res
-  return res.reverse
-
-/-- Per-port combinational dependency nodes `(<inst>_<out>, referenced parent signals)` of the
-    submodule instances of `m` (an output only depends on the inputs in its child's support). -/
-def subOutputDeps (m : HModule) (lookupMod : String → Option HModule) (fuel : Nat) :
-    List (String × List String) := Id.run do
-  let mut childCache : Std.HashMap String (Std.HashMap String (List String)) := {}
-  if let fuel' + 1 := fuel then
-    for sub in m.submods do
-      if !childCache.contains sub.moduleName then
-        if let some cm := lookupMod sub.moduleName then
-          let sup := combOutputSupport fuel' lookupMod cm
-          let mut sm : Std.HashMap String (List String) := {}
-          for (o, ps) in sup do sm := sm.insert o ps
-          childCache := childCache.insert sub.moduleName sm
-  let mut out : List (String × List String) := []
-  for sub in m.submods do
-    for op in sub.outPorts do
-      let ports : List String :=
-        match fuel with
-        | 0 => sub.inWires.map SubInputWire.portName
-        | _ + 1 =>
-          match childCache.get? sub.moduleName with
-          | none => sub.inWires.map SubInputWire.portName
-          | some sm => sm.getD op.name []
-      let refs := (sub.inWires.filter fun iw => ports.contains iw.portName).flatMap fun iw =>
-        iw.expr.freeRefs.map (·.1)
-      out := (sub.instName ++ "_" ++ op.name, refs) :: out
-  return out.reverse
-
 /-- Boolean topological-order check on a wire list: no wire reads its own name or the name of any
     later wire. Proved equivalent to `DCE.TopSorted` (`DCE.topSortedB_iff`); `checkModule` runs it
     first, so acceptance implies `TopSorted m.wires` (`DCE.checkModule_topSorted`). -/
@@ -281,48 +187,6 @@ def forwardRefMsg (modName : String) : List WireDecl → String
     | some (rnm, _) =>
       s!"[{modName}] Wire '{w.name}' has forward or cyclic reference to '{rnm}' (must declare '{rnm}' first)"
     | none => forwardRefMsg modName ws
-
-/-- Check that combinational wire, `combLUT` read-port, AND submodule output -> input dependencies
-    form an acyclic DAG. Submodule outputs are tracked per port using the child's combinational
-    support (`combOutputSupport`), so only TRUE combinational cycles are rejected. -/
-private def checkWireAcyclic (m : HModule) (lookupMod : String → Option HModule) (fuel : Nat) :
-    Except String Unit := do
-  -- (Forward / self wire references are rejected up front by `topSortedB` in `checkModule`.)
-  -- Check combinational acyclicity across wires + `combLUT` read ports + submodule outputs
-  let combMemDeps : List (String × List String) :=
-    m.mems.flatMap fun mem =>
-      match mem.kind with
-      | .combLUT =>
-        let r0 := (mem.name ++ "_rdata", mem.rAddr.freeRefs.map (·.1))
-        let rExtra := mem.extraReads.map fun rp =>
-          (s!"{mem.name}_{rp.suffix}_rdata", rp.rAddr.freeRefs.map (·.1))
-        r0 :: rExtra
-      | .syncBRAM => []
-  let rawNodes : List (String × List String) :=
-    (m.wires.map fun w => (w.name, w.expr.freeRefs.map (·.1))) ++ combMemDeps ++
-      subOutputDeps m lookupMod fuel
-  let nodeSet : Std.HashSet String :=
-    rawNodes.foldl (fun s (nm, _) => s.insert nm) {}
-  let allNodes := rawNodes.map fun (nm, deps) => (nm, (deps.filter nodeSet.contains).eraseDups)
-  let rec peel (fuel : Nat) (resolved : Std.HashSet String) (remaining : List (String × List String)) : Except String Unit :=
-    match fuel with
-    | 0 =>
-      if remaining.isEmpty then .ok ()
-      else
-        let cyc := String.intercalate ", " (remaining.map (·.1))
-        .error s!"[{m.name}] Combinational cycle detected involving: {cyc}"
-    | fuel' + 1 =>
-      if remaining.isEmpty then .ok ()
-      else
-        let ready := remaining.filter fun (_, deps) => deps.all fun d => resolved.contains d
-        if ready.isEmpty then
-          let cyc := String.intercalate ", " (remaining.map (·.1))
-          .error s!"[{m.name}] Combinational cycle detected involving: {cyc}"
-        else
-          let resolved' := ready.foldl (fun s (nm, _) => s.insert nm) resolved
-          let remaining' := remaining.filter fun (nm, _) => !resolved'.contains nm
-          peel fuel' resolved' remaining'
-  peel (allNodes.length + 1) {} allNodes
 
 private def isReadOnlyMem (mem : MemDecl) : Bool :=
   match mem.wEn.opt with
@@ -410,7 +274,7 @@ def checkModule (m : HModule) (lookupMod : String → Option HModule := fun _ =>
   -- Check wires & combinational acyclicity
   for w in m.wires do
     checkRefsInScope s!"{m.name}.wire.{w.name}" scope w.expr.freeRefs
-  checkWireAcyclic m lookupMod fuel
+  wireAcyclic m lookupMod fuel
   -- Check memories (including extra read ports & byte-multiple write strobe invariant)
   for mem in m.mems do
     if mem.wStrb.isSome && (mem.dataWidth < 8 || mem.dataWidth % 8 != 0) then

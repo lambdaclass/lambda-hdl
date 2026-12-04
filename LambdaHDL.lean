@@ -7,6 +7,7 @@ import LambdaHDL.Core.Expr
 import LambdaHDL.Core.Module
 import LambdaHDL.Core.Refinement
 import LambdaHDL.Core.Builder
+import LambdaHDL.Core.CheckSupport
 import LambdaHDL.Core.Check
 import LambdaHDL.Core.Pipeline
 import LambdaHDL.Core.Struct
