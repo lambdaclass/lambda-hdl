@@ -387,7 +387,3 @@ hwtest-sim: difftest
 
 clean:
 	rm -rf gen sim/obj_* build/asic tt/test/sim_build tt/test/results.xml tt/runs
-
-.PHONY: explore
-explore: build
-	python3 scripts/explore.py examples/explore/Mux.lean

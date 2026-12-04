@@ -1,0 +1,8 @@
+{
+  "description": "Four-way mux. Select the order of the address bits and the order of the four leaves. Compare a balanced tree with a decoder and an OR tree. Port i must still select data input i.",
+  "parameters": [
+    {"name": "address_order", "choices": ["natural", "swapped"]},
+    {"name": "leaf_order", "choices": ["0,1,2,3", "0,2,1,3"]},
+    {"name": "selection", "choices": ["mux-tree", "one-hot"]}
+  ]
+}

@@ -41,7 +41,19 @@
               installPhase = "mkdir -p $out && cp -R lean-4.32.1-${asset.name}/. $out/";
             };
 
+          cli = pkgs.python3Packages.buildPythonApplication {
+            pname = "lambdahdl-cli";
+            version = "0.1.0";
+            pyproject = true;
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.union ./pyproject.toml ./scripts/lambdahdl_cli;
+            };
+            build-system = [ pkgs.python3Packages.setuptools ];
+            pythonImportsCheck = [ "lambdahdl_cli.cli" ];
+          };
           basePackages = with pkgs; [
+            cli
             leanRelease
             circt       # firtool 1.163.0 + arcilator: industrial FIRRTL -> SV / LLVM-JIT
             verilator
