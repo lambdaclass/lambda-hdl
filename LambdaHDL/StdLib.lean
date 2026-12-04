@@ -121,7 +121,7 @@ def rrArb4Spec (req : BitVec 4) (rr : BitVec 2) : BitVec 2 :=
   else
     if r3 then 3#2 else if r0 then 0#2 else if r1 then 1#2 else 2#2
 
-/-- Pure `HExpr` 4-way Round-Robin grant selector (matches `rrArb4Spec` definitionally!). -/
+/-- Pure `HExpr` 4-way Round-Robin grant selector. -/
 def rrArb4Expr (req : HExpr (.bv 4)) (rr : HExpr (.bv 2)) : HExpr (.bv 2) :=
   let r0 := bvBit req 0
   let r1 := bvBit req 1
@@ -136,7 +136,10 @@ def rrArb4Expr (req : HExpr (.bv 4)) (rr : HExpr (.bv 2)) : HExpr (.bv 2) :=
 /-- Machine-checked theorem: `rrArb4Expr` evaluates identically to `rrArb4Spec`! -/
 theorem rrArb4Expr_eq_spec (env : HEnv) (req : HExpr (.bv 4)) (rr : HExpr (.bv 2)) :
     (rrArb4Expr req rr).eval env = rrArb4Spec (req.eval env) (rr.eval env) := by
-  rfl
+  unfold rrArb4Expr mux4
+  rw [eval_indexedMux]
+  have cases4 (i : BitVec 2) : i = 0#2 ∨ i = 1#2 ∨ i = 2#2 ∨ i = 3#2 := by decide +revert
+  rcases cases4 (rr.eval env) with h | h | h | h <;> rw [h] <;> rfl
 
 /-- Machine-checked theorem: whenever any requester is active (`req ≠ 0`),
     `rrArb4Spec` grants an active requester (100% work-conserving!). -/

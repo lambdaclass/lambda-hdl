@@ -3,6 +3,7 @@ import LambdaHDL
 #print axioms LambdaHDL.Refinement.run_refines
 #print axioms LambdaHDL.Refinement.cacheMemories_eq
 
+#print axioms LambdaHDL.HExpr.eval_indexedMux
 #print axioms LambdaHDL.Proofs.eval_opt
 #print axioms LambdaHDL.Proofs.regUpdate_apply_opt
 #print axioms LambdaHDL.Proofs.stepRule_opt
