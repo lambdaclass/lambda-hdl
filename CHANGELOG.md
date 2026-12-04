@@ -2,6 +2,22 @@
 
 All notable changes and architectural milestones in `lambda-hdl` are documented in this file.
 
+## [Unreleased]
+
+### Added — kernel-checked bit-vector tactics
+- `LambdaHDL/Tactics/BitBlast.lean`: `bv_bits` (an equation of literal width, bit by bit),
+  `bv_bits_all` (propositional combinations, using equations in the hypotheses), `bv_cases x`
+  (enumerate a `BitVec n` with `n ≤ 10`, hypotheses rewritten) and `bv1_cases` … `bv4_cases`.
+  Proofs depend only on `propext`, `Classical.choice`, `Quot.sound`; no `Lean.ofReduceBool`.
+  Generalized from Plumb's `BitLemmas`, which removed `bv_decide` from its chip refinement.
+- `LambdaHDL/Tests/BitBlast.lean`: 15 tests, including failures that must be reported; all are in
+  `make audit` (134 theorems, threshold raised to 130).
+- `scripts/trust_scan.py`, run by `make audit`: lists every use of `bv_decide`, `native_decide`,
+  `decide +native`, `ofReduceBool`, `sorry` and `axiom` in the Lean sources, with file and line,
+  and fails on `sorry` and `axiom`. The library has none of them, so there were no `bv_decide`
+  proofs to convert.
+- `docs/TACTICS.md`: when to use these tactics instead of `bv_decide`.
+
 ## [0.18.0] — 2026-11-29
 
 A correctness and honesty release: backend bugs found by a review and by a new differential-testing
