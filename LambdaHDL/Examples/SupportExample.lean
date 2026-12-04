@@ -1,5 +1,6 @@
 import LambdaHDL.Proofs.Support
 import LambdaHDL.Core.Check
+import LambdaHDL.Examples.Showcase
 
 /-!
 # Two-lane non-interference by support analysis (`LambdaHDL.Examples.SupportExample`)
@@ -106,5 +107,14 @@ def agreesWithCheck (m : HModule) : Bool :=
     a.all ins.contains && ins.all a.contains
 
 #guard agreesWithCheck twoLane
+
+/-- The checker's support analysis and the whole checker are kernel-evaluable (`Check.combOutputSupport`
+    is defined over association lists; compiled code runs the `Std.HashMap` version). -/
+theorem agreesWithCheck_twoLane : agreesWithCheck twoLane = true := by decide +kernel
+
+theorem twoLane_wf : Check.checkModule twoLane = .ok () := rfl
+
+/-- A hierarchical design (per-port child support through `VecMACCore`), checked by the kernel. -/
+theorem dualCoreTopDesign_wf : Check.checkDesign LambdaHDL.Examples.dualCoreTopDesign = .ok () := rfl
 
 end LambdaHDL.Examples.SupportExample

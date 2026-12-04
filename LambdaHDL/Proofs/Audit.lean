@@ -166,3 +166,10 @@ import LambdaHDL
 #print axioms LambdaHDL.Examples.StreamingExamples.manchesterTx8_emits
 #print axioms LambdaHDL.Examples.StreamingExamples.sum16Checker_correct
 #print axioms LambdaHDL.Examples.StreamingExamples.mixChecker_correct
+
+#print axioms LambdaHDL.Check.combOutputSupport_eq_fast
+#print axioms LambdaHDL.Check.subOutputDeps_eq_fast
+#print axioms LambdaHDL.Check.wireAcyclic_eq_fast
+#print axioms LambdaHDL.Examples.SupportExample.agreesWithCheck_twoLane
+#print axioms LambdaHDL.Examples.SupportExample.twoLane_wf
+#print axioms LambdaHDL.Examples.SupportExample.dualCoreTopDesign_wf

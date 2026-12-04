@@ -4,6 +4,22 @@ All notable changes and architectural milestones in `lambda-hdl` are documented 
 
 ## [Unreleased]
 
+### Fixed — `checkDesign` is kernel-evaluable again
+- `Check.checkDesign d = .ok ()` is provable by `rfl` / `decide +kernel` again. Since the
+  support memoization (`7ed382a`) the checker used `Std.HashMap String`, and `String.hash` is an
+  opaque `@[extern]`, so the kernel got stuck; `exprHasZeroWidth` was also `partial` (now
+  structural).
+- `Core/CheckSupport.lean`: `combOutputSupport`, `subOutputDeps` and the cycle check
+  (`wireAcyclic`) are written once over a finite-map interface (`MapImpl`) and instantiated with
+  association lists (the definitions, which the kernel reduces) and `Std.HashMap` (the
+  `…Fast` versions). Both instances are lawful, the algorithms read maps only through `get?`, so
+  the results are equal (`combOutputSupportWith_eq`, …); `@[csimp]` lemmas make compiled code
+  run the hash-map versions, as with `stepModule`.
+- `combOutputSupport` lists each output's input ports in the order the analysis reaches them
+  (previously hash order).
+- Tests: `SupportExample.twoLane_wf`, `dualCoreTopDesign_wf` (hierarchical) by `rfl`, and the
+  `combOutputSupport` cross-check by `decide +kernel`.
+
 ### Fixed — SystemVerilog keywords as names
 - The direct SV emitter escaped only 81 of the 248 SystemVerilog keywords, so a signal named
   `expect` was written verbatim and Verilator rejected the module (found by difftest on a fold
