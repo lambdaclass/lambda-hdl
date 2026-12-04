@@ -146,3 +146,11 @@ DIFFTEST_N=300 make difftest             # deeper random differential run
 ## Known limitations and next steps
 
 See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## License
+
+LambdaHDL is open source, dual-licensed under the [MIT License](./LICENSE-MIT) or the
+[Apache License 2.0](./LICENSE-APACHE), at your option.
+
+Unless you state otherwise, any contribution you submit for inclusion in LambdaHDL is
+dual-licensed as above, without any additional terms or conditions.
