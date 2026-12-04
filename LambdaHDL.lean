@@ -34,6 +34,7 @@ import LambdaHDL.Sim.VCD
 import LambdaHDL.Sim.SMTVCD
 import LambdaHDL.Proofs.Soundness
 import LambdaHDL.Proofs.StepCongr
+import LambdaHDL.Proofs.Support
 import LambdaHDL.Proofs.CSEModule
 import LambdaHDL.Proofs.DesignOpt
 import LambdaHDL.Proofs.ScheduleORAAT
@@ -50,3 +51,4 @@ import LambdaHDL.Examples.TinyTapeout
 import LambdaHDL.Examples.WideMulPipe
 import LambdaHDL.Examples.XilinxUltraScale
 import LambdaHDL.Examples.Regressions
+import LambdaHDL.Examples.SupportExample

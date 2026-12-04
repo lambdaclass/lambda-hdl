@@ -137,3 +137,18 @@ import LambdaHDL
 #print axioms LambdaHDL.Tests.BitBlast.bv2_cases_test
 #print axioms LambdaHDL.Tests.BitBlast.bv4_cases_test
 #print axioms LambdaHDL.Tests.BitBlast.bv_cases_one
+
+-- Verified cone-of-influence analysis and the two-lane non-interference example
+#print axioms LambdaHDL.Support.lookup_setVal_other
+#print axioms LambdaHDL.Support.eval_eq_of_exprSupport
+#print axioms LambdaHDL.Support.evalWires_agree_closed
+#print axioms LambdaHDL.Support.evalWires_agree_sorted
+#print axioms LambdaHDL.Support.cone_spec
+#print axioms LambdaHDL.Support.env0_agree
+#print axioms LambdaHDL.Support.stepModule_flat
+#print axioms LambdaHDL.Support.stepModule_output_support
+#print axioms LambdaHDL.Support.stepModule_reg_support
+#print axioms LambdaHDL.Support.noninterference
+#print axioms LambdaHDL.Examples.SupportExample.lane0_isolated
+#print axioms LambdaHDL.Examples.SupportExample.lane0_noninterference
+#print axioms LambdaHDL.Examples.SupportExample.lane1_not_isolated

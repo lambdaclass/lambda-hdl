@@ -93,6 +93,16 @@ those tactics (`scripts/trust_scan.py`). The main results and their scope:
 - `autoPipe*_retiming_sound`: AutoPipeline delay chains (free-running and elastic) compute the
   right values, given hypotheses about how the stage registers shift; those hypotheses are not yet
   derived from the generated module.
+- `stepModule_output_support`, `stepModule_reg_support`, `noninterference`
+  (`Proofs/Support.lean`): `outputSupport m o` and `regSupport m r` compute the input and
+  register slots an output or a register's next value depends on, and two runs that agree on
+  that set give the same output / next value. `isolatedB m outs R I` is a Boolean check that
+  outputs `outs` and registers `R` read only `R` and the inputs `I`; `noninterference` turns it
+  into "same `R` registers and `outs` outputs on every cycle", whatever the other registers and
+  inputs do. Flat modules only (no memories, no submodules); the analysis is per signal, not per
+  bit. `Examples/SupportExample.lean` proves a two-lane design's lane 0 independent of lane 1 by
+  `decide`. `Check.combOutputSupport`, the checker's hierarchical analysis, is not proved; the
+  example cross-checks it against `outputSupport`.
 - Smaller facts: Gray-code round trips and one-bit adjacency, AXI ID widening round trips, EHR
   one-rule-at-a-time soundness, rule commutation for disjoint writes, the round-robin arbiter's
   grant property, typed-submodule port checks.
