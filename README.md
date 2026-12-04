@@ -43,6 +43,11 @@ that is *not* caught makes the target fail.
 
 ## What is proved in Lean
 
+For dense multiplexer tables, `HExpr.indexedMux sel entry` builds a binary tree with one
+level per selector bit. The entry function receives an address of type `BitVec w`, where
+`w` is the selector width. `HExpr.eval_indexedMux` proves that the circuit returns the
+entry at the evaluated address for every environment. `HExpr.mux4` uses this construction.
+
 `make audit` checks every listed theorem depends only on `propext`, `Classical.choice` and
 `Quot.sound` (no `sorry`, no `native_decide`, no `bv_decide`). The main results and their scope:
 

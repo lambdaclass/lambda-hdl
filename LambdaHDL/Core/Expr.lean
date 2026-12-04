@@ -240,11 +240,42 @@ def bitToBV1 (b : HExpr .bit) : HExpr (.bv 1) := .mux b (.litBV (1#1)) (.litBV (
 def priorityMux {t : HType} (cases : List (HExpr .bit × HExpr t)) (defaultVal : HExpr t) : HExpr t :=
   cases.foldr (fun (c, v) acc => .mux c v acc) defaultVal
 
-/-- 4-way multiplexer indexed by 2-bit selector. -/
+/-- Select from a dense table with a balanced tree of binary muxes. Bit zero is the
+    least significant address bit. A width-zero table returns its single entry.
+    Construction emits one leaf per address, so use this for small selectors. -/
+def indexedMux {t : HType} : {w : Nat} → HExpr (.bv w) → (BitVec w → HExpr t) → HExpr t
+  | 0, _, entry => entry 0#0
+  | w + 1, sel, entry =>
+    let low := bvSlice sel 0 w
+    mux (bvBit sel w)
+      (indexedMux low (fun i => entry (i.cons true)))
+      (indexedMux low (fun i => entry (i.cons false)))
+
+/-- Evaluating the generated circuit selects exactly the indexed table entry. -/
+theorem eval_indexedMux {t : HType} (env : HEnv) {w : Nat} (sel : HExpr (.bv w))
+    (entry : BitVec w → HExpr t) :
+    (indexedMux sel entry).eval env = (entry (sel.eval env)).eval env := by
+  induction w with
+  | zero => rw [indexedMux, Subsingleton.elim (sel.eval env) 0#0]
+  | succ w ih =>
+    simp only [indexedMux, HExpr.bvBit, eval, ih]
+    generalize hx : sel.eval env = x
+    have high (x : BitVec (w + 1)) : x.extractLsb' w 1 = BitVec.ofBool x.msb := by
+      ext i hi
+      have : i = 0 := by omega
+      subst i
+      simp [BitVec.getElem_extractLsb', BitVec.msb_eq_getLsbD_last]
+    rw [high, ← BitVec.setWidth_eq_extractLsb' (by omega)]
+    have reconstruct := BitVec.cons_msb_setWidth x
+    cases h : x.msb <;> simp_all
+
+/-- 4-way multiplexer indexed by a 2-bit selector. -/
 def mux4 {t : HType} (sel : HExpr (.bv 2)) (x0 x1 x2 x3 : HExpr t) : HExpr t :=
-  .mux (sel === .litBV (0#2)) x0
-    (.mux (sel === .litBV (1#2)) x1
-      (.mux (sel === .litBV (2#2)) x2 x3))
+  indexedMux sel fun i => match i.toNat with
+    | 0 => x0
+    | 1 => x1
+    | 2 => x2
+    | _ => x3
 
 /-! ## Verified Peephole & Algebraic Optimizer (`HExpr.opt`) -/
 
