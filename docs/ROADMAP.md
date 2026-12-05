@@ -75,8 +75,69 @@ This file lists known gaps, roughly in priority order. It replaces the older
 
 The current `lambda-hdl explore --egraph` mode finds equivalent Boolean expressions,
 checks each against the original Lean expression and measures the emitted circuits.
-Sequential candidates need a contract specifying which differences in timing are legal.
 [Runnable selector example](../examples/explore/Select.lean)
+
+### Implementation ownership
+
+Build the discovery stack in Lean 4. LambdaClass’s pinned
+[LambdaSat library in truth_research](https://github.com/lambdaclass/truth_research)
+is the sole upstream algorithm library for this work. Put reusable e-graph algorithms
+and their proofs in LambdaSat. Put hardware semantics, rewrite lemmas, architecture
+generators, specification tools and search policies in LambdaHDL. Implement each new
+algorithm from its mathematical description in our own Lean code. egg, egglog,
+lean-egg, ROVER, ASPEN and LeanHardware serve exclusively as research references
+and comparison points. This excludes linking, wrapping, vendoring or porting their code.
+
+The CLI can invoke the existing synthesis, equivalence and physical-design tools to
+measure candidates. An optional LLM can propose a rule, schedule or invariant. Lean
+checks the proof against the frozen specification before a candidate enters the
+comparison. Record tool versions, library corner, assumptions and proposal budget
+so a measured result can be replayed.
+
+### Combinational discovery milestones
+
+1. **Replay an equality proof in LambdaSat.** Record rule names, substitutions,
+   congruence steps and side-condition evidence. Build a Lean checker that composes
+   registered lemmas. Replay a 32-bit word identity and reject a certificate with a
+   changed operand. Benchmark matching, rebuilding and rule scheduling on identical
+   rewrite workloads, reporting runtime, memory, graph size and stop reason.
+   [egg](https://arxiv.org/abs/2004.03082) · [lean-egg](https://goens.org/publications/rossel-popl-26/lean-egg.pdf)
+2. **Derive facts that justify conditional rewrites.** Add Lean-native relational
+   rules and per-equivalence-class analyses, starting with known-zero bit masks.
+   Prove that each derived fact holds for the represented values, including after
+   merges. Exercise a truncation followed by zero extension with inputs on both
+   sides of its validity condition. [egglog](https://github.com/egraphs-good/egglog)
+3. **Discover a word-level datapath.** Prove fixed-width rules for shifts, addition,
+   subtraction, extension and truncation. Use a shared directed acyclic graph for
+   multiple outputs. Evaluate LambdaSat’s existing extraction algorithms first.
+   Count a reused operator once in the area model and preserve its sharing through
+   RTL emission. Check the extracted circuit against the original specification.
+   An optimality claim must name the cost model and search space.
+   [ROVER paper](https://arxiv.org/abs/2406.12421)
+4. **Close the synthesis feedback loop.** Implement candidate selection and feedback
+   in Lean. Compare enumeration, extraction with fixed costs, and selection informed
+   by earlier synthesis runs. Give each policy the same budget of distinct circuits.
+   Report the measured area–delay frontier and synthesis calls to reach the baseline.
+   Record LLM proposals for offline replay when evaluating model-guided selection.
+   [ASPEN paper](https://www.csl.cornell.edu/~zhiruz/pdfs/aspen-mlcad2025.pdf)
+
+**First end-to-end benchmark.** Start from the three products `7x`, `19x` and
+`31x` modulo 256. Discover the implementation from those expressions, replay its
+proof, and compare it with the hand-written shift/add/subtract circuit. The measured
+targets are mapped cell area 1126.7046 and estimated delay 702.98 ps with Yosys 0.71
+at the SG13CMOS5L typical corner (1.20 V, 25 °C). Report ties and tradeoffs.
+Freeze the rules and budgets before repeating on `5x` and `93x`.
+[Benchmark and measurements](https://github.com/unbalancedparentheses/lambda-hdl/pull/19)
+
+### Specification and sequential discovery milestones
+
+Implement specification clarification, refinement and proof replay in LambdaHDL.
+Start with an executable contract shared by all candidates. Let an agent propose
+state relations and inductive invariants, and have Lean check initialization,
+step preservation and observable events. Track cycle-level equivalence separately
+from transaction-level refinement, and state progress assumptions at each interface.
+Use native LambdaHDL designs first. A future Lean importer can give existing RTL
+the same contract.
 
 1. **Use a serial and a parallel CRC update as the first sequential study.** Fix the
    polynomial, bit order and seed. Give both designs the same ready/valid interface and
