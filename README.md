@@ -191,6 +191,23 @@ still measures the reference. See `egraph.json` for search statistics and
 fetches the pinned dependency. The roadmap describes how to extend exploration to
 implementations with different cycle counts. [Architecture discovery](docs/ROADMAP.md#architecture-discovery)
 
+### Compare three constant multipliers
+
+```bash
+lambda-hdl explore examples/explore/ConstantProducts.lean --liberty corner.lib
+```
+
+This study packs the low eight bits of `7x`, `19x` and `31x` into one output. Lean
+checks all 256 input values and Yosys checks the emitted circuits. The candidates
+are hand-written baselines for future word-level search. With Yosys 0.71 and the
+SG13CMOS5L typical library (1.20 V, 25 °C), the pre-layout results were:
+
+| Implementation | Mapped cell area | ABC delay (ps) |
+| --- | ---: | ---: |
+| Three multiplications | 2053.8252 | 1177.99 |
+| Shift, add and subtract | 1126.7046 | 702.98 |
+| Share 3x and 7x across outputs | 1562.1606 | 885.38 |
+
 ### Run a model-guided search
 
 The CLI can ask a local Ollama model to choose settings, prove each proposed design, and
