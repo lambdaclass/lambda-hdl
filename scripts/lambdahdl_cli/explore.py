@@ -46,6 +46,7 @@ hierarchy -check -top ExploreTop
 synth -top ExploreTop -noabc
 {mapping}
 opt_clean
+{f'write_verilog -noattr -noexpr -nohex mapped-{index}.v' if mapped else ''}
 tee -o {stats_file} stat -json {stat_args}
 {'' if mapped else 'ltp -noff'}""")
     stats = json.loads((work / stats_file).read_text())["modules"]["\\ExploreTop"]
