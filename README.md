@@ -188,7 +188,8 @@ stops after six rounds or when LambdaSat reports a fixpoint or size limit. Ident
 trees from the reference and both policies are counted once. A run with no new tree
 still measures the reference. See `egraph.json` for search statistics and
 `Experiment.lean` for the replayable proofs. Exploration runs offline after Lake
-fetches the pinned dependency.
+fetches the pinned dependency. The roadmap describes how to extend exploration to
+implementations with different cycle counts. [Architecture discovery](docs/ROADMAP.md#architecture-discovery)
 
 ### Run a model-guided search
 
