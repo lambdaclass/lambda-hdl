@@ -1,6 +1,16 @@
 {"version": "1.2.0",
  "packagesDir": ".lake/packages",
- "packages": [],
- "name": "silix",
+ "packages":
+ [{"url": "https://github.com/lambdaclass/truth_research.git",
+   "type": "git",
+   "subDir": null,
+   "scope": "",
+   "rev": "f34ebd15084ec5ffaaad3b28a489bca0b8032406",
+   "name": "optisat",
+   "manifestFile": "lake-manifest.json",
+   "inputRev": "f34ebd15084ec5ffaaad3b28a489bca0b8032406",
+   "inherited": false,
+   "configFile": "lakefile.toml"}],
+ "name": "«lambda-hdl»",
  "lakeDir": ".lake",
  "fixedToolchain": false}

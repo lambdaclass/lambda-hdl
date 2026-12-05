@@ -73,9 +73,10 @@ class ProofFailure(ValueError):
     """Lean rejected a generated driver. The full diagnostic is in lean.log."""
 
 
-def emit(work, body, declaration):
+def emit(work, body, declaration, *, allow_reference_only=False):
     driver = work / "Experiment.lean"
-    driver.write_text(body + f"\n#export_study {declaration}\n")
+    suffix = " allow_reference_only" if allow_reference_only else ""
+    driver.write_text(body + f"\n#export_study {declaration}{suffix}\n")
     with (work / "lean.log").open("w") as log:
         result = subprocess.run(["lake", "env", "lean", "-DwarningAsError=true", "--run", driver, work],
                                 stdout=log, stderr=subprocess.STDOUT)
@@ -89,11 +90,31 @@ def pareto(candidates):
             if not any(dominates(other["cost"], c["cost"]) for other in candidates)]
 
 
-def run(source, out, liberty, *, study_checks=""):
+def discover(work, body):
+    driver = work / "Discover.lean"
+    driver.write_text(body + """
+def main (args : List String) : IO Unit := do
+  let [dir] := args | throw <| IO.userError "expected one output directory"
+  LambdaHDL.Explore.EGraph.discover study dir
+""")
+    with (work / "discover.log").open("w") as log:
+        result = subprocess.run(["lake", "env", "lean", "--run", driver, work],
+                                stdout=log, stderr=subprocess.STDOUT)
+    if result.returncode:
+        raise ValueError((work / "discover.log").read_text()[-2000:].strip())
+    return (work / "alternatives.lean").read_text()
+
+
+def run(source, out, liberty, *, study_checks="", egraph=False):
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=out.resolve(), prefix="run-"))
     print(f"Experiment directory {work}", flush=True)
-    emit(work, source.read_text() + study_checks, "study")
+    body = source.read_text() + study_checks
+    if egraph:
+        body = "import LambdaHDL.Explore.EGraph\n" + body
+        emit(work, body + discover(work, body), "egraphStudy", allow_reference_only=True)
+    else:
+        emit(work, body, "study")
     names = json.loads((work / "names.json").read_text())
     for i in range(1, len(names)):
         verify(work, i)
