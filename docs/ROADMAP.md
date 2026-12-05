@@ -73,6 +73,11 @@ This file lists known gaps, roughly in priority order. It replaces the older
 
 ## Architecture discovery
 
+The goal is a general hardware discovery framework. Give it an executable behavior,
+interface and timing requirements, and a target FPGA or ASIC technology. It should
+return implementations with checked contracts and measured area, latency and
+throughput, so the engineer can choose among the tradeoffs.
+
 The current `lambda-hdl explore --egraph` mode finds equivalent Boolean expressions,
 checks each against the original Lean expression and measures the emitted circuits.
 [Runnable selector example](../examples/explore/Select.lean)
@@ -93,6 +98,29 @@ measure candidates. An optional LLM can propose a rule, schedule or invariant. L
 checks the proof against the frozen specification before a candidate enters the
 comparison. Record tool versions, library corner, assumptions and proposal budget
 so a measured result can be replayed.
+
+### First framework milestone
+
+Build one study interface for combinational and stateful designs. A study supplies a
+reference contract, legal architectural choices, proof obligations, a target and a
+measurement budget. Candidate generators may enumerate schedules, propose state
+machines or memory organizations, apply e-graph rewrites, or accept proposals from
+an LLM. Run candidates through the same proof and measurement steps. Preserve a
+replayable record of accepted designs, rejected proposals and measured tradeoffs.
+
+Exercise the interface on different design decisions:
+
+| Study | Choices to explore | Contract that constrains the choice |
+| --- | --- | --- |
+| Plumb pin crossbar | Mux trees, decoders, shared select signals | Every legal route selects the specified input on the required cycle. |
+| FIFO | Registers or RAM, pointer and buffering schemes | Preserve accepted data in order across full, empty, reset and simultaneous transfers. |
+| Serial protocol controller | State-machine encoding, counters, shared timers | Preserve pin values and edge windows across back-to-back frames. |
+| Arithmetic datapath | Factoring, bit width, shared operators | Preserve the specified fixed-width result. |
+
+Start with the crossbar and the FIFO to exercise both equality and stateful refinement.
+Compare against a hand design and simple enumeration with identical tools and budgets.
+Record proof coverage, synthesis calls, area and timing per study; route finalists under
+the same constraints. Report where the search only reproduces the baseline.
 
 ### Combinational discovery milestones
 
@@ -121,7 +149,7 @@ so a measured result can be replayed.
    Record LLM proposals for offline replay when evaluating model-guided selection.
    [ASPEN paper](https://www.csl.cornell.edu/~zhiruz/pdfs/aspen-mlcad2025.pdf)
 
-**First end-to-end benchmark.** Start from the three products `7x`, `19x` and
+**Arithmetic regression benchmark.** Start from the three products `7x`, `19x` and
 `31x` modulo 256. Discover the implementation from those expressions, replay its
 proof, and compare it with the hand-written shift/add/subtract circuit. The measured
 targets are mapped cell area 1126.7046 and estimated delay 702.98 ps with Yosys 0.71
@@ -139,7 +167,7 @@ from transaction-level refinement, and state progress assumptions at each interf
 Use native LambdaHDL designs first. A future Lean importer can give existing RTL
 the same contract.
 
-1. **Use a serial and a parallel CRC update as the first sequential study.** Fix the
+1. **Use a serial and a parallel CRC update as a streaming datapath study.** Fix the
    polynomial, bit order and seed. Give both designs the same ready/valid interface and
    a word-level Lean specification. Prove that accepted words produce exactly one result
    each, in order, and that stalled outputs stay stable. State what reset does to an
