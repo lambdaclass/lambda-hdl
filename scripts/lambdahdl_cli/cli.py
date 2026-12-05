@@ -23,6 +23,7 @@ def main(argv=None):
     explore.add_argument("--out", type=Path, default=Path("gen/explore"), help="parent of fresh run directories")
     explore.add_argument("--liberty", type=Path, help="cell library for pre-layout area and delay")
     provider = explore.add_mutually_exclusive_group()
+    provider.add_argument("--egraph", action="store_true", help="discover equivalent Boolean gate networks with LambdaSat")
     provider.add_argument("--ollama", metavar="MODEL", help="ask a running Ollama model for proposals")
     provider.add_argument("--replay", metavar="FILE", type=Path, help="evaluate one JSON configuration per line offline")
     provider.add_argument("--enumerate", action="store_true", help="evaluate every declared configuration in order")
@@ -35,13 +36,13 @@ def main(argv=None):
     if args.trials and not searching:
         parser.error("--trials requires --ollama, --replay, or --enumerate")
     try:
-        subprocess.run(["lake", "build", "LambdaHDL"], check=True)
+        subprocess.run(["lake", "build", "LambdaHDL.Explore.EGraph" if args.egraph else "LambdaHDL"], check=True)
         if searching:
             success = search(args.study, args.out, args.liberty, model=args.ollama,
                              endpoint=args.ollama_url or "http://localhost:11434",
                              trials=args.trials, replay=args.replay, exhaustive=args.enumerate)
             return 0 if success else 1
-        run(args.study, args.out, args.liberty)
+        run(args.study, args.out, args.liberty, egraph=args.egraph)
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"lambda-hdl: {exc}", file=sys.stderr)

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from lambdahdl_cli.search import search
 
-from lambdahdl_cli.explore import ProofFailure, dominates, run, verify
+from lambdahdl_cli.explore import ProofFailure, dominates, emit, run, verify
 
 
 class TestExplore(unittest.TestCase):
@@ -106,6 +106,33 @@ def study : Study .bit := ⟨[], .litBit true, [⟨"same", .litBit true, fun _ =
             prefix = json.loads(next(capped.glob("*/search.json")).read_text())
             self.assertEqual((prefix["settings_tried"], prefix["space_size"]), (1, 8))
             self.assertEqual(prefix["attempts"][0]["settings"], report["attempts"][0]["settings"])
+
+    def test_egraph_mux_and_wrong_wiring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["lambda-hdl", "explore", "examples/explore/Select.lean", "--egraph",
+                            "--out", tmp], check=True)
+            work, = Path(tmp).glob("run-*")
+            stats = json.loads((work / "egraph.json").read_text())
+            self.assertEqual(stats["new_alternatives"], 1)
+            self.assertEqual(json.loads((work / "names.json").read_text()), ["reference", "egraph-unit"])
+            body = (work / "Experiment.lean").read_text().split("#export_study")[0]
+            mux = "(HExpr.mux (HExpr.bitRef (EGraph.portName study.inputs 0))"
+            self.assertIn(mux, body)
+            miswired = body.replace(mux, mux.replace("inputs 0", "inputs 1"))
+            with self.assertRaises(ProofFailure):
+                emit(work, miswired, "egraphStudy")
+
+    def test_egraph_constant_and_unsupported_word_expression(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "Study.lean"
+            header = "import LambdaHDL.Explore\nopen LambdaHDL LambdaHDL.Explore\n"
+            source.write_text(header + "def study : Study .bit := ⟨[], .litBit true, []⟩\n")
+            subprocess.run(["lambda-hdl", "explore", source, "--egraph", "--out", tmp], check=True)
+            work, = Path(tmp).glob("run-*")
+            self.assertEqual(json.loads((work / "names.json").read_text()), ["reference"])
+            source.write_text(header + "def study : Study .bit := ⟨[], .bvEq (.litBV 0#3) (.litBV 1#3), []⟩\n")
+            with self.assertRaisesRegex(ValueError, "e-graph search supports Boolean"):
+                run(source, Path(tmp), None, egraph=True)
 
     def test_frontier(self):
         a = {"area": 1, "delay": 2}

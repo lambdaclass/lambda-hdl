@@ -167,6 +167,29 @@ chain and compares two balanced trees. Swapping the selector wires changes which
 input is selected. Exchanging data inputs 1 and 2 at the same time restores the original
 function. This is a permutation and its inverse at work on a real circuit.
 
+### Discover Boolean rewrites with an e-graph
+
+```bash
+lambda-hdl explore examples/explore/Select.lean --egraph
+lambda-hdl explore examples/explore/Select.lean --egraph --liberty corner.lib
+```
+
+The selector study starts with `(sel AND a) OR ((NOT sel) AND b)` and an empty alternatives
+list. LambdaSat stores equivalent gate networks together and extracts a mux. Two extraction
+policies count nodes with either unit cost or a cost of eight for a mux. They propose
+distinct trees for the existing Lean proof, SystemVerilog equivalence and synthesis flow.
+The tradeoffs in `report.json` use synthesis measurements. Both selector forms can
+map to the same cell. [LambdaClass LambdaSat](https://github.com/lambdaclass/truth_research)
+
+This mode accepts a combinational `Study .bit` using Boolean ports, literals, NOT, AND,
+OR, XOR and mux, with up to eight referenced inputs. Lean checks an exhaustive Boolean
+identity for each proposed expression against the study's actual reference. The search
+stops after six rounds or when LambdaSat reports a fixpoint or size limit. Identical
+trees from the reference and both policies are counted once. A run with no new tree
+still measures the reference. See `egraph.json` for search statistics and
+`Experiment.lean` for the replayable proofs. Exploration runs offline after Lake
+fetches the pinned dependency.
+
 ### Run a model-guided search
 
 The CLI can ask a local Ollama model to choose settings, prove each proposed design, and
