@@ -1,0 +1,57 @@
+name: Publish routed exploration demo
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/routed-demo.yml'
+      - 'LambdaHDL/**'
+      - 'examples/explore/Mux.*'
+      - 'scripts/lambdahdl_cli/**'
+      - 'scripts/stage_routed_demo.py'
+      - 'flake.*'
+      - 'lake*'
+      - 'lean-toolchain'
+      - 'pyproject.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: routed-demo-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - uses: actions/checkout@v4
+        with:
+          repository: The-OpenROAD-Project/OpenROAD-flow-scripts
+          ref: df313b260a95e90803eb8002edb52a28de4ee7b3
+          path: build/orfs
+          sparse-checkout: flow/platforms/nangate45
+      - name: Prove, synthesize and route the mux finalists
+        run: >
+          nix develop .#asic --command lambda-hdl explore examples/explore/Mux.lean
+          --enumerate --route-nangate45 build/orfs/flow/platforms/nangate45 --out build/demo
+      - name: Stage the report and its linked artifacts
+        run: python3 scripts/stage_routed_demo.py build/demo/run-* build/pages
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/pages
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v4
