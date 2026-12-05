@@ -1,4 +1,5 @@
 """Search a study's declared design space and retain independently verified measurements."""
+import itertools
 import json
 import math
 import os
@@ -103,36 +104,45 @@ def checkpoint(work, report):
     os.replace(temp, work / "search.json")
 
 
-def search(source, out, liberty, *, model, endpoint, trials, replay):
+def search(source, out, liberty, *, model, endpoint, trials, replay, exhaustive=False):
     description, choices = load_space(source)
     # Freeze the reference, driver and Liberty corner before the first request.
-    lines = replay.read_text().splitlines() if replay is not None else None
-    if lines is not None and not lines:
-        raise ValueError("the replay file contains no proposals")
+    total = math.prod(map(len, choices.values()))
+    offline = None
+    mode = "ollama"
+    limit = trials or 5
+    if exhaustive:
+        mode = "enumerate"
+        points = itertools.product(*choices.values())
+        offline = (json.dumps(dict(zip(choices, point))) for point in points)
+        limit = min(trials or total, total)
+    elif replay is not None:
+        mode = "replay"
+        lines = replay.read_text().splitlines()
+        if not lines:
+            raise ValueError("the replay file contains no proposals")
+        offline = iter(lines)
+        limit = min(trials or len(lines), len(lines))
     work = run(source, out, liberty, study_checks=STUDY_CHECKS)
     baseline = json.loads((work / "report.json").read_text())
     body = (work / "Experiment.lean").read_text().removesuffix(STUDY_CHECKS + "\n#export_study study\n")
     candidates = list(baseline["candidates"])
-    report = {"model": model, "description": description, "parameters": choices,
+    report = {"mode": mode, "model": model, "space_size": total, "settings_tried": 0, "description": description, "parameters": choices,
               "baseline_report": "report.json", "attempts": [], "candidates": candidates, "pareto": pareto(candidates)}
     seen = set()
-    total = math.prod(map(len, choices.values()))
-    limit = trials or 5
-    if lines is not None:
-        limit = min(trials or len(lines), len(lines))
     checkpoint(work, report)
     for n in range(1, limit + 1):
-        if lines is None and len(seen) == total:
+        if offline is None and len(seen) == total:
             break
-        context = {"study": description, "parameters": choices, "previous_attempts": report["attempts"],
-                   "measured": candidates, "pareto": report["pareto"]}
         trial = work / f"trial-{n}"
         trial.mkdir()
-        if lines is None:
+        if offline is None:
+            context = {"study": description, "parameters": choices, "previous_attempts": report["attempts"],
+                       "measured": candidates, "pareto": report["pareto"]}
             (trial / "request.json").write_text(json.dumps(context, indent=2) + "\n")
             raw = propose(model, endpoint, context, choices)
         else:
-            raw = lines[n - 1]
+            raw = next(offline)
         (trial / "response.txt").write_text(raw)
         attempt = {"trial": n}
         try:
@@ -154,12 +164,14 @@ def search(source, out, liberty, *, model, endpoint, trials, replay):
             candidates.append({"name": name, "rtl_sha256": attempt["rtl_sha256"], "cost": attempt["cost"]})
             attempt["name"] = name
             report["pareto"] = pareto(candidates)
+        report["settings_tried"] = len(seen)
         report["attempts"].append(attempt)
         checkpoint(work, report)
         # One JSON value per line, including a recoverable rejected value for malformed replies.
         with (work / "proposals.jsonl").open("a") as output:
             output.write(json.dumps(attempt.get("settings", raw)) + "\n")
         print(f"Trial {n}: {attempt['status']}", attempt.get("cost", attempt.get("stage", "")), flush=True)
+    print(f"Distinct settings tried: {len(seen)}/{total}")
     print("Pareto frontier:", ", ".join(report["pareto"]))
     print(f"Search report: {work / 'search.json'}")
     return any(a["status"] == "verified" for a in report["attempts"])

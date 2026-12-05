@@ -190,6 +190,23 @@ that emits byte-identical RTL passes the equivalence check and reuses the earlie
 `http://localhost:11434`. The adapter uses Ollama's structured chat responses.
 [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
 
+### Compare a model with exhaustive search
+
+For small spaces, use the same checks and cost model on every configuration. The mux
+example has eight possible settings. Four match its reference and four misroute pins.
+
+```bash
+lambda-hdl explore examples/explore/Mux.lean --enumerate
+lambda-hdl explore examples/explore/Mux.lean --enumerate --liberty corner.lib
+```
+
+Enumeration follows the parameter and choice order in the study's JSON file and
+makes no model calls. Use `--trials N` to run a prefix of a larger space.
+`settings_tried` and `space_size` in each search report give coverage. Compare
+the costs on the two Pareto frontiers using the same study, library and tool versions.
+Full coverage gives the best observed tradeoffs among the candidates that passed
+verification in this space. A failed proof may also reflect a limitation of the tactic.
+
 ### Reproduce a search
 
 Run the included two proposals offline, or pass the `proposals.jsonl` from an earlier
@@ -233,8 +250,7 @@ candidates inside their parent design and compare routed timing at the required 
    proposal and a deliberate wiring error to exercise the proof before spending model calls.
 
 The current study boundary is a single combinational output. A timing contract that spans
-clock cycles needs a sequential proof. For a small search space, enumerate the combinations
-and use that result as a baseline when assessing a model's search quality.
+clock cycles needs a sequential proof.
 
 ## Flows
 

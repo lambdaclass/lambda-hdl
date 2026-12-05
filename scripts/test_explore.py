@@ -87,6 +87,26 @@ def study : Study .bit := ⟨[], .litBit true, [⟨"same", .litBit true, fun _ =
                     self.assertIn(diagnostic.lower(), str(err.exception).lower())
                     model.assert_not_called()
 
+    def test_enumeration_covers_every_setting_without_a_model(self):
+        study = Path("examples/explore/Mux.lean")
+        with tempfile.TemporaryDirectory() as tmp, patch("lambdahdl_cli.search.propose") as model:
+            root = Path(tmp)
+            self.assertTrue(search(study, root, None, model=None, endpoint=None, trials=None,
+                                   replay=None, exhaustive=True))
+            report = json.loads(next(root.glob("*/search.json")).read_text())
+            self.assertEqual((report["settings_tried"], report["space_size"]), (8, 8))
+            self.assertEqual([a["status"] for a in report["attempts"]],
+                             ["verified", "verified", "rejected", "rejected",
+                              "rejected", "rejected", "verified", "verified"])
+            model.assert_not_called()
+            self.assertEqual(len({tuple(a["settings"].values()) for a in report["attempts"]}), 8)
+            capped = root / "limited"
+            subprocess.run(["lambda-hdl", "explore", study, "--enumerate", "--trials", "1",
+                            "--out", capped], check=True)
+            prefix = json.loads(next(capped.glob("*/search.json")).read_text())
+            self.assertEqual((prefix["settings_tried"], prefix["space_size"]), (1, 8))
+            self.assertEqual(prefix["attempts"][0]["settings"], report["attempts"][0]["settings"])
+
     def test_frontier(self):
         a = {"area": 1, "delay": 2}
         self.assertFalse(dominates(a, a))
