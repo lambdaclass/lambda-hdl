@@ -191,6 +191,38 @@ still measures the reference. See `egraph.json` for search statistics and
 fetches the pinned dependency. The roadmap describes how to extend exploration to
 implementations with different cycle counts. [Architecture discovery](docs/ROADMAP.md#architecture-discovery)
 
+### Route the finalists
+
+[Open the hosted mux comparison](https://unbalancedparentheses.github.io/lambda-hdl/route/).
+
+Compare the reference and every synthesis Pareto finalist on the same physical target.
+This example enumerates the four-input mux study, then runs OpenROAD detailed routing
+and OpenRCX parasitic extraction on each distinct finalist RTL. Use a checkout of the
+OpenROAD-flow-scripts Nangate45 platform. The example was tested at ORFS commit
+`df313b260a95e90803eb8002edb52a28de4ee7b3`.
+
+```bash
+nix develop .#asic
+lambda-hdl explore examples/explore/Mux.lean --enumerate \
+  --route-nangate45 /path/to/OpenROAD-flow-scripts/flow/platforms/nangate45
+```
+
+Open the printed `route/index.html` locally to compare the layouts, input RTL, mapped
+cell area, ABC estimates and extracted input-to-output delays. The run retains the
+Lean drivers, netlists, DEF, SPEF, timing paths and OpenROAD logs. The machine-readable
+`route/report.json` records platform input hashes, tool version and the measured frontier.
+Identical emitted RTL shares a route. Distinct RTL with the same synthesis costs gets
+a separate route. The reference is always included. A design dominated before routing
+could still beat the selected finalists after routing.
+
+The initial backend targets small combinational studies with an input-to-output timing
+path, a fixed 60 × 60 µm die, metal5 pins, a 10 ns virtual clock, 20 ps input slew
+and 2 fF output load. The library is selected from the platform for both stages.
+Routing checks connectivity and detailed-router violations, then times the extracted
+netlist. ABC and OpenSTA use different timing models. The cell area is the sum of
+mapped cells. This block-level comparison omits the power grid, GDS and fabrication
+signoff. The separate Tiny Tapeout and ASIC flows cover physical signoff.
+
 ### Compare three constant multipliers
 
 ```bash

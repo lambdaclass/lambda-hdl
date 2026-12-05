@@ -104,7 +104,7 @@ def checkpoint(work, report):
     os.replace(temp, work / "search.json")
 
 
-def search(source, out, liberty, *, model, endpoint, trials, replay, exhaustive=False):
+def search(source, out, liberty, *, model, endpoint, trials, replay, exhaustive=False, route_platform=None):
     description, choices = load_space(source)
     # Freeze the reference, driver and Liberty corner before the first request.
     total = math.prod(map(len, choices.values()))
@@ -174,4 +174,7 @@ def search(source, out, liberty, *, model, endpoint, trials, replay, exhaustive=
     print(f"Distinct settings tried: {len(seen)}/{total}")
     print("Pareto frontier:", ", ".join(report["pareto"]))
     print(f"Search report: {work / 'search.json'}")
+    if route_platform:
+        from .route import route_finalists
+        route_finalists(work, report, route_platform)
     return any(a["status"] == "verified" for a in report["attempts"])

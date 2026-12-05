@@ -26,6 +26,15 @@ jobs:
           key: pdk-sky130A-8afc8346a57fe1ab7934ba5a6056ea8b43078e71-tt-af6a6018-${{ hashFiles('scripts/asic/fetch_pdk.sh', 'scripts/asic/fetch_tt_tools.sh') }}
       - name: make tt asic
         run: nix develop .#asic --command make tt asic
+      - name: Fetch Nangate45 platform for the routing comparison
+        uses: actions/checkout@v4
+        with:
+          repository: The-OpenROAD-Project/OpenROAD-flow-scripts
+          ref: df313b260a95e90803eb8002edb52a28de4ee7b3
+          path: build/orfs
+          sparse-checkout: flow/platforms/nangate45
+      - name: Test routed candidate comparison
+        run: nix develop .#asic --command python3 scripts/test_route.py build/orfs/flow/platforms/nangate45
       - name: Committed tt/ tree is up to date with the Lean generator
         run: git diff --exit-code -- tt/
       - name: Upload GDS + reports
