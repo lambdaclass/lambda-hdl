@@ -71,6 +71,43 @@ This file lists known gaps, roughly in priority order. It replaces the older
    carries over, at the price of also requiring agreement on internal slots). Per-bit supports
    would need a bit-level dependency function for every `HExpr` operator.
 
+## Architecture discovery
+
+The current `lambda-hdl explore --egraph` mode finds equivalent Boolean expressions,
+checks each against the original Lean expression and measures the emitted circuits.
+Sequential candidates need a contract specifying which differences in timing are legal.
+[Runnable selector example](../examples/explore/Select.lean)
+
+1. **Use a serial and a parallel CRC update as the first sequential study.** Fix the
+   polynomial, bit order and seed. Give both designs the same ready/valid interface and
+   a word-level Lean specification. Prove that accepted words produce exactly one result
+   each, in order, and that stalled outputs stay stable. State what reset does to an
+   in-flight word. Under continuous output readiness, prove a cycle bound for producing
+   each result. The existing trace theorem lifts a supplied single-step simulation over
+   finite traces. The cycle bound needs its own progress argument. Compare latency,
+   initiation interval and mapped area at the same library corner. An external waveform
+   contract can additionally fix the exact cycles of observable pin edges.
+   [Trace refinement](../LambdaHDL/Core/Refinement.lean)
+2. **Validate one imported register against an independent Lean transition.** Start with
+   an eight-bit rising-edge counter with synchronous reset taking priority over enable.
+   On this example Yosys 0.71 (`read_verilog -sv; hierarchy; proc; write_json`) produced
+   one `$dff`, one `$add` and two `$mux` cells, with no initializer. CIRCT 1.163.0
+   (`circt-verilog`) produced a `seq.firreg` with reset and enable in combinational
+   logic. Drive reset during a run as well as at startup. Specify the initial-state
+   relation, two-state input contract and clock edge. Reject unsupported cells. Check
+   the imported transition against the independent counter model and separately compare
+   round-tripped RTL using sequential equivalence. Those checks cover different errors.
+   [CIRCT Verilog frontend](https://circt.llvm.org/docs/Tools/circt-verilog/)
+3. **Use distinguishing traces to clarify a study before search.** For example, execute
+   two FIFO specifications that disagree on concurrent enqueue and dequeue when full.
+   Save a shortest observed disagreement, the designer's choice and the resulting frozen
+   specification alongside the study. Give every candidate the same specification and
+   include a deliberately wrong implementation that the checker must reject.
+   LeanHardware reported 260/329 cycle-level proofs and 303/329 transaction-level proofs.
+   Its benchmark clarification oracle had access to hidden reference RTL. A comparison
+   should report the oracle protocol, model budget, proof coverage and engineering
+   intervention. [LeanHardware, Sections III–IV](https://arxiv.org/html/2612.05355v1)
+
 ## Flows
 
 - Run the generated XDC and the HBM port list through Vivado; regenerate the HBM ports from the IP
