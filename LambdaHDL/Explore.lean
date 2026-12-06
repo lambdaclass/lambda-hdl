@@ -16,6 +16,7 @@ structure Study (t : HType) where
   inputs : List PortDecl
   reference : HExpr t
   alternatives : List (Alternative reference)
+  proposalReport : Option Lean.Json := none
 
 /-- Emit checked modules with identical boundaries. File names are independent of user labels. -/
 def Study.emit {t : HType} (s : Study t) (dir : System.FilePath) (allowReferenceOnly := false) : IO Unit := do
@@ -28,6 +29,8 @@ def Study.emit {t : HType} (s : Study t) (dir : System.FilePath) (allowReference
     if let .error msg := Check.checkDesign { top := m.name, modules := [m] } then
       throw <| IO.userError msg
     IO.FS.writeFile (dir / s!"{i}.sv") (Backend.Verilog.emitSingleModule m)
+  if let some report := s.proposalReport then
+    IO.FS.writeFile (dir / "proposals.json") report.compress
   IO.FS.writeFile (dir / "names.json") (Lean.toJson names).compress
 
 open Lean Elab Command in

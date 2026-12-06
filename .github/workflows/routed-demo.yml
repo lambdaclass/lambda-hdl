@@ -6,8 +6,10 @@ on:
       - '.github/workflows/routed-demo.yml'
       - 'LambdaHDL/**'
       - 'examples/explore/Mux.*'
+      - 'examples/explore/Routing.lean'
       - 'scripts/lambdahdl_cli/**'
       - 'scripts/stage_routed_demo.py'
+      - 'scripts/test_route.py'
       - 'flake.*'
       - 'lake*'
       - 'lean-toolchain'
@@ -38,8 +40,15 @@ jobs:
         run: >
           nix develop .#asic --command lambda-hdl explore examples/explore/Mux.lean
           --enumerate --route-nangate45 build/orfs/flow/platforms/nangate45 --out build/demo
+      - name: Generate and route networks from the contract
+        run: >
+          nix develop .#asic --command lambda-hdl explore examples/explore/Routing.lean
+          --route-nangate45 build/orfs/flow/platforms/nangate45 --out build/generated
       - name: Stage the report and its linked artifacts
-        run: python3 scripts/stage_routed_demo.py build/demo/run-* build/pages
+        run: |
+          python3 scripts/test_route.py --compare build/demo/run-* build/generated/run-*
+          python3 scripts/stage_routed_demo.py build/demo/run-* build/pages
+          python3 scripts/stage_routed_demo.py build/generated/run-* build/pages/generated
       - uses: actions/upload-pages-artifact@v3
         with:
           path: build/pages

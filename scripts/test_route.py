@@ -17,6 +17,31 @@ class Links(HTMLParser):
         self.paths.extend(value for key, value in attrs if key in ("href", "src") and not value.startswith("https://"))
 
 
+def check_generated_routes(generated, baseline):
+    evidence = json.loads((generated / "proposals.json").read_text())
+    assert evidence["contract"] == list(range(4))
+    seen = set()
+    for key in ("acceptedWirings", "rejectedWirings"):
+        for wiring in evidence[key]:
+            order = wiring["swap"]
+            leaves = tuple(wiring["leaves"])
+            assert (order, leaves) not in seen
+            seen.add((order, leaves))
+            outputs = [leaves[a] for a in ([0, 2, 1, 3] if order else range(4))]
+            if key == "acceptedWirings":
+                assert outputs == evidence["contract"]
+            else:
+                i = wiring["selector"]
+                assert wiring["actual"] == outputs[i] != evidence["contract"][i] == wiring["expected"]
+    assert len(seen) == 512 and len(evidence["acceptedWirings"]) == 2
+    measured = json.loads((generated / "route/report.json").read_text())
+    assert measured["pins_sha256"] == baseline["pins_sha256"]
+    def by_rtl(report):
+        return {row["rtl_sha256"]: row["cost"] for row in report["candidates"]}
+    assert len(by_rtl(measured)) == 5
+    assert by_rtl(measured) == by_rtl(baseline)
+
+
 def main(platform):
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["lambda-hdl", "explore", "examples/explore/Mux.lean", "--enumerate",
@@ -46,7 +71,16 @@ def main(platform):
             assert view["geometry"]["cells"] and view["geometry"]["wires"]
             assert view["start"] and view["end"] and view["path"]
         assert links.paths and all((route / link).is_file() for link in links.paths)
+        out = Path(tmp) / "generated"
+        subprocess.run(["lambda-hdl", "explore", "examples/explore/Routing.lean",
+                        "--route-nangate45", platform, "--out", out], check=True)
+        generated, = out.glob("run-*")
+        check_generated_routes(generated, results)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if sys.argv[1:2] == ["--compare"]:
+        baseline, generated = map(Path, sys.argv[2:])
+        check_generated_routes(generated, json.loads((baseline / "route/report.json").read_text()))
+    else:
+        main(sys.argv[1])
