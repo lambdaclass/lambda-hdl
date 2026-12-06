@@ -22,6 +22,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="lambda-hdl", description="Explore and verify hardware implementations.")
     commands = parser.add_subparsers(dest="command", required=True)
     ui = commands.add_parser("ui", help="open a local cockpit from existing build and exploration artifacts")
+    ui.add_argument("--layout-def", type=Path, help="inspect a routed OpenROAD DEF directly")
+    ui.add_argument("--cell-lef", type=Path, help="cell library LEF for physical cell outlines")
+    ui.add_argument("--target", help="target label for an imported layout")
     ui.add_argument("--root", type=Path, default=Path.cwd(), help="LambdaHDL project checkout")
     ui.add_argument("--explore-dir", type=Path, help="an exploration run or parent of run directories")
     ui.add_argument("--out", type=Path, help="output HTML (default: build/cockpit/index.html)")
@@ -43,6 +46,10 @@ def main(argv=None):
     explore.add_argument("--ollama-url", metavar="URL", help="Ollama base URL (default: http://localhost:11434)")
     args = parser.parse_args(argv)
     if args.command == "ui":
+        if (args.cell_lef or args.target) and not args.layout_def:
+            parser.error("--cell-lef and --target require --layout-def")
+        if args.layout_def and (args.explore_dir or args.check):
+            parser.error("--layout-def is a standalone inspector")
         try:
             return run_ui(args)
         except (OSError, ValueError) as exc:

@@ -16,4 +16,4 @@ package-dir = {"" = "scripts"}
 packages = ["lambdahdl_cli"]
 
 [tool.setuptools.package-data]
-lambdahdl_cli = ["cockpit.html", "route.tcl", "workbench.html", "workbench.css", "workbench.js"]
+lambdahdl_cli = ["cockpit.html", "layout.html", "layout.js", "route.tcl", "workbench.html", "workbench.css", "workbench.js"]

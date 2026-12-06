@@ -4,10 +4,4 @@
 </style><header>LambdaHDL<h1>Evidence cockpit</h1></header><main><section><h2>Sky130 physical implementation</h2>
 <div class="physical"><article>{layout}</article><dl>{metrics}</dl></div></section><section><h2>Verification evidence</h2>
 <div class="scroll"><table><thead><tr><th>Check</th><th>Result</th><th>Evidence</th></tr></thead><tbody>{checks}</tbody></table></div></section>
-<section><h2>Design exploration</h2>{studies}</section></main><script>
-const map = document.querySelector("#sky-map");
-if (map) map.onchange = event => {{
-  const path = map.querySelectorAll("svg path")[Number(event.target.dataset.index)];
-  if (path) path.style.display = event.target.checked ? "" : "none";
-}};
-</script></html>
+<section><h2>Design exploration</h2>{studies}</section></main></html>

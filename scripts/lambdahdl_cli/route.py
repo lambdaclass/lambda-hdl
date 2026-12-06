@@ -57,6 +57,12 @@ def route_finalists(work, study, platform):
                                       env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "ROUTE_PLATFORM": str(platform.resolve())})
             if proc.returncode:
                 raise RuntimeError(f"OpenROAD failed; see {directory / 'openroad.log'}")
+            # OpenROAD emits independent place_pin commands in database order.
+            pins = directory / "pins.tcl"
+            placements = pins.read_text().splitlines()
+            if not placements or not all(line.startswith("place_pin ") for line in placements):
+                raise ValueError(f"unexpected pin-placement manifest in {directory}")
+            pins.write_text("\n".join(sorted(placements)) + "\n")
             if measured and digest(directory / "pins.tcl") != digest(output / "0/pins.tcl"):
                 raise ValueError(f"physical pin positions differ in {directory}")
             timing = json.loads((directory / "timing.json").read_text())["checks"]
