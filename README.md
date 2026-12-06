@@ -361,6 +361,20 @@ clock cycles needs a sequential proof.
 
 See the [implementation roadmap](docs/ROADMAP.md) and the [research guide and experiments](docs/RESEARCH.md).
 
+## Related work
+
+| Project | Connection to LambdaHDL |
+| --- | --- |
+| [CktFormalizer](https://arxiv.org/abs/2605.07782) | Generates circuits from natural language using CktLean, which extends Sparkle. The authors found that designs could compile in Lean and still fail RTL simulation. Their source-level equivalence proofs are a separate evaluation. This motivates testing emitted RTL against an independent specification. |
+| [CircuitProver](https://arxiv.org/abs/2607.27259) | Translates Chisel designs into executable Lean 4 models and uses an agent to build reusable proofs. Its lemma library is a precedent for automating parameterized hardware proofs. |
+| [Rtl2lean](https://arxiv.org/abs/2607.16855) | Translates SystemVerilog into executable Lean transitions and organizes lemmas from combinational behavior through reachability. It informs LambdaHDL's planned RTL importer. |
+| [Kami](https://adam.chlipala.net/papers/KamiICFP17/KamiICFP17.pdf) and [Kôika](https://adam.chlipala.net/papers/KoikaPLDI20/KoikaPLDI20.pdf) | These Coq projects developed at MIT address modular hardware verification and compilation of scheduled atomic rules. They provide precedents for LambdaHDL's refinement and scheduling proofs. |
+| [egg](https://arxiv.org/abs/2004.03082) | Equality saturation keeps equivalent expressions together in an e-graph until extraction chooses an implementation. LambdaHDL uses LambdaSat as its Lean e-graph engine. |
+| [ROVER](https://arxiv.org/abs/2406.12421) | Coward, Drane and Constantinides explore mixed-precision datapaths with e-graphs and emit certificates checkable by industrial equivalence tools. LambdaHDL's research goal is to replay rewrite evidence in Lean. |
+| [Herbie](https://herbie.uwplse.org/) | Rewrites floating-point expressions to improve numerical accuracy. A corresponding LambdaHDL experiment would specify an input domain, rounding mode and maximum error, then require a Lean proof that the candidate meets the bound. |
+
+The [research guide](docs/RESEARCH.md) connects these ideas to proposed experiments.
+
 ## License
 
 LambdaHDL is open source, dual-licensed under the [MIT License](./LICENSE-MIT) or the
