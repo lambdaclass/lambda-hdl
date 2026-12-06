@@ -88,7 +88,7 @@ nav {
   font: 12px var(--mono);
 }
 main {
-  max-width: 1860px;
+  max-width: 2240px;
   margin: auto;
   padding: 0 clamp(14px, 3vw, 52px) 20px;
 }
@@ -244,7 +244,7 @@ h2 {
 .canvas {
   position: relative;
   flex: 1;
-  min-height: 330px;
+  min-height: clamp(390px, 48vh, 690px);
   overflow: hidden;
   background-color: #0d1319;
   background-image: radial-gradient(#35404a 0.8px, transparent 1px);
@@ -496,7 +496,7 @@ footer {
   }
   .brandsep,
   .brandapp,
-  nav a:first-child,
+  nav a:nth-child(2),
   footer span {
     display: none;
   }
@@ -539,5 +539,62 @@ footer {
   }
   .target {
     font-size: 10px;
+  }
+}
+
+.highlights {
+  display: flex;
+  gap: 12px;
+  margin: 0 0 16px;
+}
+.highlight {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  gap: 2px 16px;
+  text-align: left;
+  padding: 10px 16px;
+  border-left: 3px solid var(--accent);
+  background: #182321;
+  border-radius: 3px;
+}
+.highlight small {
+  color: #b5cec1;
+  grid-column: 1/-1;
+}
+.highlight strong {
+  font-size: clamp(18px, 1.4vw, 26px);
+  font-variant-numeric: tabular-nums;
+}
+.highlight span {
+  color: #cfdfd6;
+  font-size: 13px;
+}
+.highlight:hover {
+  background: #24332c;
+}
+.path-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.path-toggle input {
+  accent-color: #ffcd76;
+}
+@media (max-width: 760px) {
+  .highlights {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .highlight {
+    grid-template-columns: 1fr;
+    padding: 8px;
+  }
+  .highlight small {
+    grid-column: auto;
   }
 }
