@@ -4,6 +4,27 @@ All notable changes and architectural milestones in `lambda-hdl` are documented 
 
 ## [Unreleased]
 
+### Added — hardware discovery and routed comparisons
+
+- Added verified binary trees for dense indexed muxes and combinational studies
+  with Lean-checked alternatives. The `lambda-hdl explore` CLI supports enumerating
+  declared settings and optional model proposals. [Mux construction](https://github.com/lambdaclass/lambda-hdl/pull/8) · [Study interface](https://github.com/lambdaclass/lambda-hdl/pull/9) · [CLI](https://github.com/lambdaclass/lambda-hdl/pull/10) · [Enumeration](https://github.com/lambdaclass/lambda-hdl/pull/16)
+- Added Boolean expression discovery with `--egraph`. LambdaSat proposes alternatives,
+  and Lean exhaustively checks each result against the reference for up to eight
+  referenced Boolean inputs. [Selector study](examples/explore/Select.lean)
+- Added a fixed-width arithmetic benchmark with three hand-written implementations.
+  The shift/add/subtract candidate measured 1126.7046 mapped cell area and 702.98 ps
+  estimated delay at the SG13CMOS5L typical corner. [Benchmark](https://github.com/lambdaclass/lambda-hdl/pull/19)
+- Added `--route-nangate45` to route the reference and synthesis finalists with fixed
+  pins and floorplan. The published workbench shows distinct layouts, extracted
+  timing, critical paths and downloadable artifacts. The mux experiment enumerates
+  author-supplied wirings. [Routing flow](https://github.com/lambdaclass/lambda-hdl/pull/22) · [Live workbench](https://lambdaclass.github.io/lambda-hdl/route/)
+- Published the [research guide](docs/RESEARCH.md) and [discovery milestones](docs/ROADMAP.md#delivery-sequence).
+
+### Changed — repository ownership
+
+- LambdaHDL moved to [LambdaClass](https://github.com/lambdaclass/lambda-hdl).
+
 ### Fixed — `checkDesign` is kernel-evaluable again
 - `Check.checkDesign d = .ok ()` is provable by `rfl` / `decide +kernel` again. Since the
   support memoization (`7ed382a`) the checker used `Std.HashMap String`, and `String.hash` is an

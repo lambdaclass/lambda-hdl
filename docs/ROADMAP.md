@@ -1,7 +1,6 @@
 # Status and roadmap
 
-This file lists known gaps, roughly in priority order. It replaces the older
-`COMPARISON_AND_ROADMAP.md`, which described v0.2 and overstated several results.
+Open implementation and verification work is listed below. Shipped results are recorded in the [changelog](../CHANGELOG.md).
 
 ## Verification gaps
 
@@ -13,10 +12,7 @@ This file lists known gaps, roughly in priority order. It replaces the older
 2. **The Lean semantics ignores the reset input, blackboxes and, in the pass theorems, multiple
    clocks.** Extending `stepModule` with an explicit reset input and stating the pass theorems over
    `stepModuleDomain` would let those theorems cover real designs.
-3. **Pass theorems with narrow scope.** Closed in v0.18: `runDesign_opt_eq` (`HDesign.opt`),
-   `stepModule_dce_eq` with submodules and `TopSorted` derived from `checkModule` acceptance
-   (`checkModule_topSorted`), `stepModule_cseModule_eq` for the whole `cseModule` pass, and
-   `autoSchedule_fires_iff` / `autoSchedule_oraat` for the scheduler. What remains:
+3. **Pass theorems with narrow scope.**
    - `stepModule_cseModule_eq` needs the reserved `_cse_` prefix to be absent from wire names and
      from every signal read by the module. `cseModuleSafeB` checks this, but `checkModule` does
      not (it must accept the output of `cseModule`, which uses `_cse_` wires).
@@ -32,34 +28,9 @@ This file lists known gaps, roughly in priority order. It replaces the older
    simulation invariant relating the cache's tag/valid/data registers and controller state to
    architectural memory, proved against `stepModule` of the Builder-generated module with
    symbolic state; that is a separate project.
-5. **Weak SMT properties.** Several k-induction proofs (the AXI handshake monitors, `ContractWrap`)
-   hold in one step without the induction hypothesis. They are sound but say little; they need
-   functional specifications, and every assertion antecedent should have a cover.
-
-   **Now covered (v0.18 hardening).** `Examples/AXIFunctional.lean` adds port-level reference
-   monitors, proved by BMC + 1-induction as `<Design>_func_{bmc,kind}.smt2`:
-   - `AXI4LiteCSR`: RW/W1P registers equal a reference register file, one B per committed
-     write, one R per accepted read, and RDATA is the reference value (write-then-read).
-   - `AXI4Mux4`, `AXI4Crossbar2x2`: forwarded AR/AW/W carry the accepted request with ID
-     `{master, tag}`; for a symbolic ID, requests issued = requests owed by the slave(s) + those
-     in the request registers, and no master sees a response without an outstanding request.
-     This found a real bug: the crossbar dropped slave 1's R/B beat when both slaves answered the
-     same master in one cycle (fixed with slave-0 priority).
-   - `AXISWidthUp32to64`: each output beat is `{second, first}` input beat, none dropped.
-   - `SplitToAXI4Bridge`: AR/AW/W match the accepted request (address, ID, length, data,
-     strobes, WLAST on beat 4 of a burst).
-   - `ContractWrap` is a real assume-guarantee example: the parent's `max_addr_bounded` needs
-     the child's interface guarantee (`Mutant_ContractWrap_noguarantee_comp_kind` is `sat`).
-
-   `scripts/check_induction.py` (run by `make bmc`) re-checks every `*_kind` proof with the
-   induction hypotheses removed and lists the one-step ones; it fails if a proof declared
-   inductive is one-step. The legacy stability-monitor proofs (`SplitToAXI4Bridge_kind`,
-   `AXI4LiteCSR_kind`, `AXI4Mux4_kind`, `AXISWidthUp32to64_kind`, `AXI4Crossbar2x2_kind`) are
-   still reported as one-step; the functional proofs subsume them. Every positive property
-   proof now has at least one `HCover` that must be `sat` (`gen/covers.list`), and each new
-   property has a mutant that must be caught. Remaining gaps: the AXI slave behaviour is an
-   assumption (answers only outstanding IDs), WSTRB is ignored by the CSR block and its spec,
-   and same-ID response ordering across crossbar slaves is not checked.
+5. **Extend the AXI functional proofs.** Model the slave's outstanding-ID obligation,
+   cover WSTRB in the CSR and its specification, and check same-ID response ordering
+   across crossbar slaves. Retain reachability covers and mutant checks for new properties.
 6. **LEC assumptions.** `scripts/lec.py` assumes an all-zero power-up state. Designs with
    intentionally non-zero power-up values need explicit init handling.
 7. **Hierarchical SMT2.** The hierarchical emitters order child instances as whole units, so a
@@ -78,25 +49,19 @@ interface and timing requirements, and a target FPGA or ASIC technology. It shou
 return implementations with checked contracts and measured area, latency and
 throughput, so the engineer can choose among the tradeoffs.
 
-The current `lambda-hdl explore --egraph` mode finds equivalent Boolean expressions,
-checks each against the original Lean expression and measures the emitted circuits.
-[Runnable selector example](../examples/explore/Select.lean)
-
-The [research guide](RESEARCH.md) maps each paper and mathematical technique to an
-experiment, baseline and success criterion. The [routed workbench](https://unbalancedparentheses.github.io/lambda-hdl/route/)
-already compares the reference and synthesis finalists from the mux study at a fixed
-Nangate45 floorplan using extracted timing. The study author supplies the wiring choices.
+The [research guide](RESEARCH.md) maps the papers and mathematical techniques to
+experiments. The [changelog](../CHANGELOG.md#unreleased) records the current CLI,
+benchmarks and routed workbench.
 
 ### Delivery sequence
 
-| Milestone | State | Evidence required |
-| --- | --- | --- |
-| Route verified mux finalists | Implemented for the Nangate45 study | Replay the CLI run and inspect routed DEF, SPEF, timing path and constraints. |
-| Derive candidate crossbars | Planned | Generate legal permutations from the route contract, catch a miswire, and compare physically distinct trees with fixed pins. |
-| Search stateful architectures | Planned | Run register and RAM FIFOs through the same study interface. Prove order, reset, backpressure and promised progress. Compose one FIFO with a controller. |
-| Extend LambdaSat | Planned extensions | Replay explanations, validate conditional and inferred rules, and compare extraction and synthesis-guided policies under equal budgets. |
-| Import RTL and automate refinement | Planned | Check the counter against an independent model, clarify a FIFO using a distinguishing trace, then evaluate on the LeanHardware benchmark. |
-| Demonstrate transfer | Planned | Freeze rules and budgets after the crossbar and FIFO. Evaluate a previously unseen protocol controller and publish failures and routed results. |
+| Open milestone | Evidence required |
+| --- | --- |
+| Derive candidate crossbars | Generate legal permutations from the route contract, catch a miswire, and compare physically distinct trees with fixed pins. |
+| Search stateful architectures | Run register and RAM FIFOs through the same study interface. Prove order, reset, backpressure and promised progress. Compose one FIFO with a controller. |
+| Extend LambdaSat | Replay explanations, validate conditional and inferred rules, and compare extraction and synthesis-guided policies under equal budgets. |
+| Import RTL and automate refinement | Check the counter against an independent model, clarify a FIFO using a distinguishing trace, then evaluate on the LeanHardware benchmark. |
+| Demonstrate transfer | Freeze rules and budgets after the crossbar and FIFO. Evaluate a previously unseen protocol controller and publish failures and routed results. |
 
 The combinational and sequential milestones below specify the proof obligations.
 Physical follow-ups include geometry-guided finalist selection, a reproducible UART
@@ -175,7 +140,7 @@ proof, and compare it with the hand-written shift/add/subtract circuit. The meas
 targets are mapped cell area 1126.7046 and estimated delay 702.98 ps with Yosys 0.71
 at the SG13CMOS5L typical corner (1.20 V, 25 °C). Report ties and tradeoffs.
 Freeze the rules and budgets before repeating on `5x` and `93x`.
-[Benchmark and measurements](https://github.com/unbalancedparentheses/lambda-hdl/pull/19)
+[Benchmark and measurements](https://github.com/lambdaclass/lambda-hdl/pull/19)
 
 ### Specification and sequential discovery milestones
 
@@ -223,4 +188,3 @@ the same contract.
   stub.
 - Submit `tt/` to a Tiny Tapeout shuttle: own repository, author metadata, licence, and a green run
   of the official GDS, precheck and gate-level actions.
-- The GitHub workflows (`ci.yml`, `asic.yml`) are new; expect the first runs to need tuning.
