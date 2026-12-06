@@ -52,7 +52,14 @@
             build-system = [ pkgs.python3Packages.setuptools ];
             pythonImportsCheck = [ "lambdahdl_cli.cli" ];
           };
+          toolingPython = pkgs.python3.withPackages (ps: with ps; [ cocotb pytest pyyaml cli ]);
+          # The package entry point prepends bare Python to PATH. Build targets launched
+          # by the CLI need the same isolated-mode interpreter as direct shell invocations.
+          shellCli = pkgs.writeShellScriptBin "lambda-hdl" ''
+            exec ${toolingPython}/bin/python3 -m lambdahdl_cli.cli "$@"
+          '';
           basePackages = with pkgs; [
+            shellCli
             leanRelease
             circt       # firtool 1.163.0 + arcilator: industrial FIRRTL -> SV / LLVM-JIT
             verilator
@@ -66,7 +73,7 @@
             gnumake
             git
             # Keep the CLI, cocotb and PyYAML on the same dev-shell interpreter.
-            (python3.withPackages (ps: with ps; [ cocotb pytest pyyaml cli ]))
+            toolingPython
           ];
           # Open-source sky130 ASIC hardening (`nix develop .#asic --command make asic`). Kept out of
           # the default shell so the main CI does not download OpenROAD / KLayout / Magic.
