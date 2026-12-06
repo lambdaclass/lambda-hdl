@@ -151,10 +151,21 @@ single combinational signal. The complete queue study has separate acceptance ch
    of accepted words. State the downstream readiness assumption for any progress claim.
 2. Replay the trace that distinguishes the policies and a failing trace for the
    wraparound mutant. Show the expected and observed interface values on the first
-   differing cycle in the workbench.
+   differing cycle in the workbench. Link each policy to a legal full-queue
+   push/pop trace. Cover filling, stalling, pointer wraparound and reading the
+   affected word. Repeat with an assumption that prevents filling the queue.
+   Report a reachability witness, a proof of unreachability, or the exhausted
+   search bound, as applicable.
 3. Route both architectures at depths 4, 8 and 16, holding payload width, policy,
    pin placement and clock constraint fixed within each comparison. Publish cell
    area and extracted timing for each design, including ties and failed runs.
+   Predeclare several clock targets and pin placements. Repeat each paired run
+   and report where the area or timing ranking changes.
+4. Estimate energy per delivered word for steady traffic and for bursts separated
+   by idle intervals. Replay identical offered words and downstream stalls for
+   each architecture under the same policy. Drain each queue and verify its output
+   stream. Record the activity trace, power model and observation interval, include
+   idle energy, and report total estimated energy, words delivered and throughput.
 
 Use the registers, enables, muxes and synchronous reset exercised here as the first
 target for the [verified lowering milestone](#highest-leverage-priorities). The
