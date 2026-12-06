@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/routed-demo.yml'
       - 'LambdaHDL/**'
+      - 'examples/explore/Enqueue.lean'
       - 'examples/explore/Mux.*'
       - 'examples/explore/Routing.lean'
       - 'scripts/lambdahdl_cli/**'
@@ -44,9 +45,14 @@ jobs:
         run: >
           nix develop .#asic --command lambda-hdl explore examples/explore/Routing.lean
           --route-nangate45 build/orfs/flow/platforms/nangate45 --out build/generated
+      - name: Compare Boolean search methods after routing
+        run: >
+          nix develop .#asic --command lambda-hdl explore examples/explore/Enqueue.lean
+          --compare-boolean --route-nangate45 build/orfs/flow/platforms/nangate45 --out build/enqueue
       - name: Stage the report and its linked artifacts
         run: |
           python3 scripts/test_route.py --compare build/demo/run-* build/generated/run-*
+          python3 scripts/stage_routed_demo.py build/enqueue/run-* build/pages/enqueue
           python3 scripts/stage_routed_demo.py build/demo/run-* build/pages
           python3 scripts/stage_routed_demo.py build/generated/run-* build/pages/generated
       - uses: actions/upload-pages-artifact@v3

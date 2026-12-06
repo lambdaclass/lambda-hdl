@@ -91,12 +91,13 @@ def pareto(candidates):
             if not any(dominates(other["cost"], c["cost"]) for other in candidates)]
 
 
-def discover(work, body):
+def discover(work, body, compare=False):
     driver = work / "Discover.lean"
-    driver.write_text(body + """
+    mode = "true" if compare else "false"
+    driver.write_text(body + f"""
 def main (args : List String) : IO Unit := do
   let [dir] := args | throw <| IO.userError "expected one output directory"
-  LambdaHDL.Explore.EGraph.discover study dir
+  LambdaHDL.Explore.EGraph.discover study dir {mode}
 """)
     with (work / "discover.log").open("w") as log:
         result = subprocess.run(["lake", "env", "lean", "--run", driver, work],
@@ -106,14 +107,14 @@ def main (args : List String) : IO Unit := do
     return (work / "alternatives.lean").read_text()
 
 
-def run(source, out, liberty, *, study_checks="", egraph=False):
+def run(source, out, liberty, *, study_checks="", egraph=False, compare=False):
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=out.resolve(), prefix="run-"))
     print(f"Experiment directory {work}", flush=True)
     body = source.read_text() + study_checks
-    if egraph:
+    if egraph or compare:
         body = "import LambdaHDL.Explore.EGraph\n" + body
-        emit(work, body + discover(work, body), "egraphStudy", allow_reference_only=True)
+        emit(work, body + discover(work, body, compare), "egraphStudy", allow_reference_only=True)
     else:
         emit(work, body, "study")
     names = json.loads((work / "names.json").read_text())

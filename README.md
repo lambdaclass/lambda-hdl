@@ -211,6 +211,26 @@ still measures the reference. See `egraph.json` for search statistics and
 fetches the pinned dependency. The roadmap describes how to extend exploration to
 implementations with different cycle counts. [Architecture discovery](docs/ROADMAP.md#architecture-discovery)
 
+### Compare search methods on a control signal
+
+```bash
+lambda-hdl explore examples/explore/Enqueue.lean --compare-boolean --route-nangate45 "$NANGATE45"
+```
+
+Set `NANGATE45` to the OpenROAD-flow-scripts `flow/platforms/nangate45` directory.
+Each method can submit one design for measurement. LambdaSat extracts an equivalent
+expression. Shannon decomposition tries every variable order (up to six Boolean inputs)
+and chooses the smallest resulting tree. The study may also supply one frozen proposal.
+Lean checks each candidate against the reference on every input. Routing includes the
+reference and each proposal, reusing results for identical emitted RTL. The budget limits
+physical evaluations. The methods can spend different amounts of time generating candidates.
+
+The example decides whether a FIFO accepts a word. On Nangate45 all three proposals
+mapped to the same circuit. Cell area fell from 3.990 to 3.458 µm². Synthesis estimated
+42.03 ps for the reference and 37.24 ps for the alternative, but extracted delay rose
+from 68.11 to 76.78 ps after routing. Both circuits belong on the area–delay frontier.
+The supplied proposal is frozen in the example for replay. [Routed results](https://lambdaclass.github.io/lambda-hdl/enqueue/route/)
+
 ### Try the editable routing demo
 
 Open the [routing workbench](https://lambdaclass.github.io/lambda-hdl/generated/route/) and swap the selector bits. The displayed witness and repaired wiring come from the recorded Lean study. Compare two implementations at the same scale and highlight their critical signal routes. To edit the contract and run Lean, synthesis and routing again, open the [local Jupyter notebook](examples/explore/RoutingDemo.ipynb).

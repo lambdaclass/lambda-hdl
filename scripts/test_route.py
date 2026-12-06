@@ -81,6 +81,19 @@ def main(platform):
                         "--route-nangate45", platform, "--out", out], check=True)
         generated, = out.glob("run-*")
         check_generated_routes(generated, results)
+        out = Path(tmp) / "comparison"
+        subprocess.run(["lambda-hdl", "explore", "examples/explore/Enqueue.lean", "--compare-boolean",
+                        "--route-nangate45", platform, "--out", out], check=True)
+        compared, = out.glob("run-*")
+        budget = json.loads((compared / "comparison.json").read_text())
+        assert budget["shannonOrders"] == 24 and budget["maxCandidatesPerPolicy"] == 1
+        assert budget["egraphNewCandidates"] == 1
+        routed = json.loads((compared / "route/report.json").read_text())
+        assert {r["name"] for r in routed["candidates"]} == {
+            "reference", *budget["supplied"], budget["shannonCandidate"],
+            "egraph-unit"
+        }
+        assert "../comparison.json" in (compared / "route/index.html").read_text()
 
 
 if __name__ == "__main__":

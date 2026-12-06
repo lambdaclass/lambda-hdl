@@ -105,19 +105,48 @@ private def alternative (label : String) (ports : List Nat) (original candidate 
   let proposition := forallPrefix ++ render false candidate ++ " = " ++ render false original
   return s!"⟨\"{label}\", {render true candidate}, by\n      intro env\n      exact (by decide : {proposition}) {String.intercalate " " actual}⟩"
 
+/-- Enumerate selector orders for reduced Shannon trees. Equal cofactors share
+    one branch. A single signal and its complement need no mux. -/
+private def shannon (original : HExpr .bit) (ports : List PortDecl) :
+    List Nat → HEnv → Term
+  | [], env => .node (.const (original.eval env)) []
+  | i :: rest, env => Id.run do
+    let name := portName ports i
+    let pin : Term := .node (.pin i) []
+    let hi := shannon original ports rest (env.setBit name true)
+    let lo := shannon original ports rest (env.setBit name false)
+    if hi == lo then return hi
+    if hi == .node (.const true) [] && lo == .node (.const false) [] then return pin
+    if hi == .node (.const false) [] && lo == .node (.const true) [] then return .node .inv [pin]
+    return .node .mux [pin, hi, lo]
+
+private partial def treeSize : Term → Nat
+  | .node _ children => 1 + (children.map treeSize).sum
+
+private def insertEverywhere (i : Nat) : List Nat → List (List Nat)
+  | [] => [[i]]
+  | j :: js => (i :: j :: js) :: (insertEverywhere i js).map (j :: ·)
+
+private def orders : List Nat → List (List Nat)
+  | [] => [[]]
+  | i :: rest => (orders rest).flatMap (insertEverywhere i)
+
 /-- Write a replayable proof driver and statistics. Positive extraction costs bound
     the size of the printed tree, including shared subterms when expanded. -/
-def discover (study : Study .bit) (dir : System.FilePath) : IO Unit := do
+def discover (study : Study .bit) (dir : System.FilePath) (comparePolicies := false) : IO Unit := do
   let original ← IO.ofExcept (readExpr study.inputs study.reference)
   let names := (study.reference.freeRefs.map Prod.fst).eraseDups
   let ports := names.map fun name => study.inputs.findIdx (·.name == name)
   if ports.length > 8 then throw <| IO.userError "e-graph proof supports up to eight referenced Boolean inputs"
+  if comparePolicies && (ports.length > 6 || study.alternatives.length > 1) then
+    throw <| IO.userError "comparison supports six referenced inputs and at most one supplied proposal"
   let (root, graph) := (insertTerm original).run .empty
   let result := saturate graph rules { maxIterations := 6, maxNodes := 500, maxClasses := 250 }
   let mut seen : List Term := [original]
   let mut entries := #[]
   let userNames := study.alternatives.map (·.name)
   for (baseName, muxCost) in [("egraph-unit", 1), ("egraph-expensive-mux", 8)] do
+    if comparePolicies && !entries.isEmpty then break
     let costed := result.graph.computeCosts fun n => if n.op.gate == .mux then muxCost else 1
     let some ec := (costed.getClass root).1 | throw <| IO.userError "missing root e-class"
     if ec.bestCost > 192 then throw <| IO.userError "extracted tree exceeds cost budget (192)"
@@ -127,6 +156,23 @@ def discover (study : Study .bit) (dir : System.FilePath) : IO Unit := do
       let some label := labels.find? (!userNames.contains ·) | throw <| IO.userError "no fresh alternative label"
       entries := entries.push (alternative label ports original t)
       seen := t :: seen
+  let egraphCount := entries.size
+  if comparePolicies then
+    let mut best := original
+    let mut bestSize := 0
+    let permutations := orders ports
+    for order in permutations do
+      let term := shannon study.reference study.inputs order HEnv.empty
+      let size := treeSize term
+      if bestSize == 0 || size < bestSize then
+        best := term
+        bestSize := size
+    let name := if userNames.contains "shannon" then "shannon-1" else "shannon"
+    entries := entries.push (alternative name ports original best)
+    IO.FS.writeFile (dir / "comparison.json") (Lean.Json.mkObj [
+      ("maxCandidatesPerPolicy", Lean.toJson 1), ("supplied", Lean.toJson userNames),
+      ("shannonCandidate", Lean.toJson name), ("shannonOrders", Lean.toJson permutations.length),
+      ("shannonTreeSize", Lean.toJson bestSize), ("egraphNewCandidates", Lean.toJson egraphCount)]).pretty
   let terms := String.intercalate ",\n    " entries.toList
   let driver := "\nopen LambdaHDL LambdaHDL.Explore in\ndef egraphStudy : Study .bit :=\n" ++
     "  { study with alternatives := study.alternatives ++ [\n    " ++ terms ++ "] }\n"
@@ -134,6 +180,6 @@ def discover (study : Study .bit) (dir : System.FilePath) : IO Unit := do
   IO.FS.writeFile (dir / "egraph.json") (Lean.Json.mkObj [
     ("iterations", Lean.toJson result.iterations), ("reason", Lean.toJson result.reason),
     ("nodes", Lean.toJson result.graph.numNodes), ("classes", Lean.toJson result.graph.numClasses),
-    ("new_alternatives", Lean.toJson entries.size)]).pretty
+    ("new_alternatives", Lean.toJson egraphCount)]).pretty
 
 end LambdaHDL.Explore.EGraph
