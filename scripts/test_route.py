@@ -1,6 +1,7 @@
 """Integration test using the installed CLI and an ORFS Nangate45 platform."""
 from pathlib import Path
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,14 @@ def main(platform):
             assert (route / folder / "pins.tcl").read_bytes() == (route / "0/pins.tcl").read_bytes()
             assert (route / folder / "routed.spef").stat().st_size > 0
         links = Links()
-        links.feed((route / "index.html").read_text())
+        page = (route / "index.html").read_text()
+        links.feed(page)
+        embedded = re.search(r'<script id="data" type="application/json">(.*?)</script>', page, re.S)
+        views = json.loads(embedded[1])["results"]
+        assert len(views) == len({r["folder"] for r in rows})
+        for view in views:
+            assert view["geometry"]["cells"] and view["geometry"]["wires"]
+            assert view["start"] and view["end"] and view["path"]
         assert links.paths and all((route / link).is_file() for link in links.paths)
 
 

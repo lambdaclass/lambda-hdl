@@ -359,7 +359,7 @@ clock cycles needs a sequential proof.
 
 ## Known limitations and next steps
 
-See [docs/ROADMAP.md](docs/ROADMAP.md).
+See the [implementation roadmap](docs/ROADMAP.md) and the [research guide and experiments](docs/RESEARCH.md).
 
 ## License
 

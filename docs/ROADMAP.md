@@ -82,6 +82,26 @@ The current `lambda-hdl explore --egraph` mode finds equivalent Boolean expressi
 checks each against the original Lean expression and measures the emitted circuits.
 [Runnable selector example](../examples/explore/Select.lean)
 
+The [research guide](RESEARCH.md) maps each paper and mathematical technique to an
+experiment, baseline and success criterion. The [routed workbench](https://unbalancedparentheses.github.io/lambda-hdl/route/)
+already compares the reference and synthesis finalists from the mux study at a fixed
+Nangate45 floorplan using extracted timing. The study author supplies the wiring choices.
+
+### Delivery sequence
+
+| Milestone | State | Evidence required |
+| --- | --- | --- |
+| Route verified mux finalists | Implemented for the Nangate45 study | Replay the CLI run and inspect routed DEF, SPEF, timing path and constraints. |
+| Derive candidate crossbars | Planned | Generate legal permutations from the route contract, catch a miswire, and compare physically distinct trees with fixed pins. |
+| Search stateful architectures | Planned | Run register and RAM FIFOs through the same study interface. Prove order, reset, backpressure and promised progress. Compose one FIFO with a controller. |
+| Extend LambdaSat | Planned extensions | Replay explanations, validate conditional and inferred rules, and compare extraction and synthesis-guided policies under equal budgets. |
+| Import RTL and automate refinement | Planned | Check the counter against an independent model, clarify a FIFO using a distinguishing trace, then evaluate on the LeanHardware benchmark. |
+| Demonstrate transfer | Planned | Freeze rules and budgets after the crossbar and FIFO. Evaluate a previously unseen protocol controller and publish failures and routed results. |
+
+The combinational and sequential milestones below specify the proof obligations.
+Physical follow-ups include geometry-guided finalist selection, a reproducible UART
+turnaround benchmark and incremental post-route ECO validation. [Experiment designs](RESEARCH.md#evidence-and-comparisons)
+
 ### Implementation ownership
 
 Build the discovery stack in Lean 4. LambdaClass’s pinned

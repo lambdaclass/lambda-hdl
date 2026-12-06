@@ -40,3 +40,11 @@ report_checks -from [all_inputs] -to [all_outputs] -path_delay max -format json 
 if {[catch {save_image layout.png -resolution 0.09} message]} {
   puts "Layout preview unavailable: $message"
 }
+
+# Geometry for the report's interactive view, in the same DB units as routed.def.
+set cells [open layout-cells.tsv w]
+foreach inst [[ord::get_db_block] getInsts] {
+  set box [$inst getBBox]
+  puts $cells [join [list [$inst getName] [[$inst getMaster] getName] [$box xMin] [$box yMin] [$box xMax] [$box yMax]] "\t"]
+}
+close $cells
