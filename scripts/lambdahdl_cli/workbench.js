@@ -1,5 +1,5 @@
 "use strict";
-const { results, rejected } = JSON.parse(
+const { results, description, rejected } = JSON.parse(
   document.getElementById("data").textContent,
 );
 const byId = (id) => document.getElementById(id);
@@ -261,8 +261,51 @@ byId("summary").textContent =
   results.length +
   " distinct routed layouts · " +
   results.filter((r) => r.frontier).length +
-  " on the frontier" +
-  (rejected ? " · " + rejected + " rejected proposals" : "");
+  " on the frontier";
+if (description) {
+  byId("contract").textContent = description;
+  byId("contract").hidden = false;
+}
+if (rejected.length) {
+  const panel = byId("rejections");
+  panel.hidden = false;
+  panel.querySelector("summary").textContent =
+    rejected.length + " rejected proposals";
+  for (const attempt of rejected) {
+    const row = el("details");
+    row.append(el("summary", "Trial " + attempt.trial + " · " + attempt.stage));
+    if (attempt.settings)
+      row.append(
+        el(
+          "p",
+          Object.entries(attempt.settings)
+            .map(([k, v]) => k + " = " + v)
+            .join(" · "),
+        ),
+      );
+    const detail = attempt.detail || "";
+    // Summarize only a concrete mux goal present in the recorded Lean diagnostic.
+    const mismatch = detail.match(
+      /sel = (\d+)#2\s+⊢ eval (\S+) \(pin (\d+)\) = eval \2 \(pin (\d+)\)/u,
+    );
+    if (attempt.stage === "lean" && mismatch && mismatch[3] !== mismatch[4]) {
+      row.append(
+        el(
+          "p",
+          "Selector " +
+            mismatch[1] +
+            " routes pin " +
+            mismatch[3] +
+            ". The contract requires pin " +
+            mismatch[4] +
+            ".",
+        ),
+      );
+    }
+    row.append(el("pre", detail));
+    byId("attempts").append(row);
+  }
+}
 byId("count").textContent = results.length;
 for (const r of results) {
   const choice = el("button", undefined, "choice");
@@ -302,7 +345,7 @@ for (const r of results) {
 }
 byId("path-cells").onchange = draw;
 for (const [title, metric, secondary, digits, unit] of [
-  ["Smallest layout", "cell_area", "extracted_delay_ps", 3, "µm²"],
+  ["Lowest mapped cell area", "cell_area", "extracted_delay_ps", 3, "µm²"],
   ["Fastest layout", "extracted_delay_ps", "cell_area", 2, "ps"],
 ]) {
   // Break ties using the other measured cost so the shortcut selects a frontier design.
@@ -324,6 +367,12 @@ for (const [title, metric, secondary, digits, unit] of [
           : ""),
     ),
   );
+  const tied = results.filter((r) => r.cost[metric] === best.cost[metric]);
+  if (tied.length > 1) {
+    const criterion =
+      secondary === "cell_area" ? "mapped area" : "routed delay";
+    pick.append(el("small", tied.length + " tied · selected by " + criterion));
+  }
   pick.onclick = () => choose(best);
   byId("highlights").append(pick);
 }

@@ -59,6 +59,17 @@ Open implementation and verification work is listed below. Shipped results are r
    fairness assumption and prove progress over infinite executions. Track the supported LTL/SVA
    and SMT encodings separately from bounded monitor checks.
 
+10. **Blackbox contracts.** Specify a primitive's sampled inputs, allowed outputs, state and
+    latency. Check a parent against every behavior the contract permits. For a one-cycle RAM
+    wrapper, require a cover that reaches a read and a negative test that produces a trace
+    violating the parent's timing property when the primitive may respond a cycle late.
+    Record the separate evidence that the target primitive meets the assumed contract.
+11. **Unspecified values.** Exercise an unreset register and a same-address RAM collision with
+    unspecified read data. Allow either bit value at the first observation. Check stability
+    where the semantics requires it and prove that a valid output is independent of those
+    choices. A mutant that leaks the initial bit onto a valid output must fail. Record how
+    two-state simulation, four-state RTL simulation and symbolic checking model each case.
+
 ## Language and hardware modeling gaps
 
 | Area | Change to the IR, semantics or backends | Acceptance test |

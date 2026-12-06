@@ -62,7 +62,8 @@ def write_page(output, rows, frontier, study_report):
             links.append(("OpenROAD image", folder + "/layout.png"))
         anchors = ''.join(f'<a href="{html.escape(url, quote=True)}">{title}</a>' for title, url in links)
         artifacts.append(f'<template id="art-{folder}">{anchors}</template>')
-    payload = {"results": results, "rejected": sum(a["status"] == "rejected" for a in report.get("attempts", []))}
+    payload = {"results": results, "description": report.get("description", ""),
+               "rejected": [a for a in report.get("attempts", []) if a["status"] == "rejected"]}
     for ext in ("css", "js"):
         shutil.copyfile(source / ("workbench." + ext), output / ("workbench." + ext))
     page = (source / "workbench.html").read_text().replace("@@STUDY@@", study_report)
