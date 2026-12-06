@@ -191,6 +191,25 @@ still measures the reference. See `egraph.json` for search statistics and
 fetches the pinned dependency. The roadmap describes how to extend exploration to
 implementations with different cycle counts. [Architecture discovery](docs/ROADMAP.md#architecture-discovery)
 
+### Generate a network from a routing contract
+
+```bash
+lambda-hdl explore examples/explore/Routing.lean --route-nangate45 "$NANGATE45"
+```
+
+Give `Routing.study` a two-bit selector, four one-bit source expressions and a function
+from selector value to source index. The generator enumerates all 256 leaf assignments
+in each of two selector orders. Each legal wiring yields a balanced mux tree and a
+one-hot decoder, with a Lean proof for every input environment. For every rejected
+wiring, `proposals.json` records a selector, the required pin and the pin it would connect.
+
+For the identity contract, 2 of 512 wirings pass. The four generated circuits and
+the reference have the same RTL hashes as the hand-written mux study. On the same
+Nangate45 floorplan the smallest mapped area is 6.118 µm² and the lowest extracted
+delay is 73.84 ps. This experiment covers one four-input output cone. Whole-crossbar
+sharing, output enables and wider selectors remain open.
+[Generated layouts and rejection witnesses](https://lambdaclass.github.io/lambda-hdl/generated/route/)
+
 ### Route the finalists
 
 [Open the hosted mux comparison](https://lambdaclass.github.io/lambda-hdl/route/).

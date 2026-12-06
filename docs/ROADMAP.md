@@ -126,7 +126,7 @@ benchmarks and routed workbench.
 
 | Open milestone | Evidence required |
 | --- | --- |
-| Derive candidate crossbars | Generate legal permutations from the route contract, catch a miswire, and compare physically distinct trees with fixed pins. |
+| Extend the four-input routing generator to Plumb | The [one-output generator](../examples/explore/Routing.lean) recovers the mux baseline at fixed pins. Next prove multiple outputs with shared decoding, output enables and dedicated connections against the chip routing contract. |
 | Search stateful architectures | Run register and RAM FIFOs through the same study interface. Prove order, reset, backpressure and promised progress. Compose one FIFO with a controller. |
 | Extend LambdaSat | Replay explanations, validate conditional and inferred rules, and compare extraction and synthesis-guided policies under equal budgets. |
 | Import RTL and automate refinement | Check the counter against an independent model, clarify a FIFO using a distinguishing trace, then evaluate on the LeanHardware benchmark. |

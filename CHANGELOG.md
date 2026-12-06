@@ -6,6 +6,13 @@ All notable changes and architectural milestones in `lambda-hdl` are documented 
 
 ### Added — hardware discovery and routed comparisons
 
+- Added [contract-driven four-input routing](examples/explore/Routing.lean). Lean
+  generates equivalent mux trees and one-hot decoders, and records a selector and
+  source mismatch for each rejected wiring. The generated study reproduces the
+  four hand-written alternatives at identical RTL hashes and routed measurements.
+  [Explore the results](https://lambdaclass.github.io/lambda-hdl/generated/route/)
+
+
 - Added verified binary trees for dense indexed muxes and combinational studies
   with Lean-checked alternatives. The `lambda-hdl explore` CLI supports enumerating
   declared settings and optional model proposals. [Mux construction](https://github.com/lambdaclass/lambda-hdl/pull/8) · [Study interface](https://github.com/lambdaclass/lambda-hdl/pull/9) · [CLI](https://github.com/lambdaclass/lambda-hdl/pull/10) · [Enumeration](https://github.com/lambdaclass/lambda-hdl/pull/16)

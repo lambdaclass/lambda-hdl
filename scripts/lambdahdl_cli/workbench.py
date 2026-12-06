@@ -64,9 +64,17 @@ def write_page(output, rows, frontier, study_report):
         artifacts.append(f'<template id="art-{folder}">{anchors}</template>')
     payload = {"results": results, "description": report.get("description", ""),
                "rejected": [a for a in report.get("attempts", []) if a["status"] == "rejected"]}
+    evidence = output.parent / "proposals.json"
+    evidence_link = ""
+    if evidence.is_file():
+        evidence_link = '<a href="../proposals.json">Proposal evidence ↗</a>'
+        proposals = json.loads(evidence.read_text())
+        if isinstance(proposals, dict) and proposals.get("kind") == "routing4":
+            payload["routing"] = proposals
     for ext in ("css", "js"):
         shutil.copyfile(source / ("workbench." + ext), output / ("workbench." + ext))
     page = (source / "workbench.html").read_text().replace("@@STUDY@@", study_report)
+    page = page.replace("@@EVIDENCE@@", evidence_link)
     page = page.replace("@@ARTIFACTS@@", "".join(artifacts))
     page = page.replace("@@DATA@@", json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c"))
     (output / "index.html").write_text(page)

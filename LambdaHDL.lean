@@ -57,3 +57,5 @@ import LambdaHDL.Examples.Regressions
 import LambdaHDL.Examples.SupportExample
 
 import LambdaHDL.Examples.StreamingExamples
+
+import LambdaHDL.Explore.Routing

@@ -1,5 +1,5 @@
 "use strict";
-const { results, description, rejected } = JSON.parse(
+const { results, description, rejected, routing } = JSON.parse(
   document.getElementById("data").textContent,
 );
 const byId = (id) => document.getElementById(id);
@@ -33,7 +33,9 @@ function label(r) {
 function variant(r) {
   return r.settings.address_order
     ? r.settings.address_order + " select"
-    : "Baseline RTL";
+    : r === baseline
+      ? "Baseline RTL"
+      : "Verified alternative";
 }
 const baseline = results.find((r) => r.name === "reference");
 const drawing = byId("drawing");
@@ -262,7 +264,46 @@ byId("summary").textContent =
   " distinct routed layouts · " +
   results.filter((r) => r.frontier).length +
   " on the frontier";
-if (description) {
+if (routing) {
+  byId("contract").textContent =
+    "Four-input routing contract. For selector values 0, 1, 2, 3 the required sources are pins " +
+    routing.contract.join(", ") +
+    ", respectively.";
+  byId("contract").hidden = false;
+  const panel = byId("rejections");
+  panel.hidden = false;
+  panel.querySelector("summary").textContent =
+    routing.rejectedWirings.length +
+    " rejected wirings · " +
+    routing.acceptedWirings.length +
+    " legal wirings";
+  const select = el("select");
+  select.setAttribute("aria-label", "Select a rejected wiring");
+  const witness = el("p");
+  routing.rejectedWirings.forEach((row, i) => {
+    const option = el(
+      "option",
+      (row.swap ? "Swapped" : "Natural") +
+        " select · leaves " +
+        row.leaves.join(", "),
+    );
+    option.value = String(i);
+    select.append(option);
+  });
+  select.onchange = () => {
+    const row = routing.rejectedWirings[select.selectedIndex];
+    witness.textContent =
+      "Selector " +
+      row.selector +
+      " would connect pin " +
+      row.actual +
+      ". The contract requires pin " +
+      row.expected +
+      ".";
+  };
+  select.onchange();
+  byId("attempts").append(select, witness);
+} else if (description) {
   byId("contract").textContent = description;
   byId("contract").hidden = false;
 }
