@@ -251,6 +251,16 @@ the same contract.
    should report the oracle protocol, model budget, proof coverage and engineering
    intervention. [LeanHardware, Sections III–IV](https://arxiv.org/html/2612.05355v1)
 
+## Evidence cockpit and tapeout scorecard
+
+| Milestone | Evidence available | Next acceptance criterion |
+| --- | --- | --- |
+| Local cockpit | `lambda-hdl ui` reads the Sky130 signoff report, KLayout render, verification logs and exploration reports. | Preserve artifact links, target and measurement units. Track each run independently and surface skipped checks. Add cross-revision comparisons when evidence includes a common design and constraints. |
+| Physical implementation | LibreLane, OpenROAD, Magic, Netgen and KLayout provide the existing backend. The cockpit presents their reports. | Reproduce a pinned layout with multi-corner timing, DRC, LVS, post-route LEC and gate simulation. Publish unresolved warnings along with pass counts. |
+| Hardware evidence | AWS F2 cycle replay, FPGA bitstream generation and ASIC layout each have separate evidence. | Link the F2 harness and measured traces to a revision. For a fabricated chip record the shuttle submission, returned silicon and board measurements separately. |
+| Tiny Tapeout | The generated `tt/` project and official GDS, precheck and gate-test jobs are in the repository. | Select a compatible shuttle and freeze revision, PDK, pinout and clock assumptions. Verify official prechecks on that revision before owner-approved submission. Record submission and fabrication status when available. |
+| Discovery and core proofs | The [five priorities](#highest-leverage-priorities) cover reset/domain and interface modeling, sequential refinement, lowering and word-level equality saturation. | Reproduce the arithmetic baseline from proof-producing search with the same synthesis budget. Publish the checkable derivation and routed measurements. |
+
 ## Flows
 
 - Run the generated XDC and the HBM port list through Vivado; regenerate the HBM ports from the IP

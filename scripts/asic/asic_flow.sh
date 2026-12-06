@@ -110,6 +110,7 @@ cp "$RUN/final/pnl/$TOP.pnl.v" tt/test/gate_level_netlist.v
   cd tt/test
   rm -rf sim_build/gl results.xml
   make -s GATES=yes SIM=icarus PDK_ROOT="$PDK_ROOT"
+  cp results.xml "$ROOT/$OUT/postroute-cocotb.xml"
   python3 -I -m cocotb_tools.check_results results.xml
   python3 -I -c "
 import sys, xml.etree.ElementTree as ET

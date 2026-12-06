@@ -25,7 +25,7 @@ jobs:
             !.pdk/downloads
           key: pdk-sky130A-8afc8346a57fe1ab7934ba5a6056ea8b43078e71-tt-af6a6018-${{ hashFiles('scripts/asic/fetch_pdk.sh', 'scripts/asic/fetch_tt_tools.sh') }}
       - name: make tt asic
-        run: nix develop .#asic --command make tt asic
+        run: nix develop .#asic --command lambda-hdl ui --check asic --no-open
       - name: Fetch Nangate45 platform for the routing comparison
         uses: actions/checkout@v4
         with:
@@ -43,6 +43,10 @@ jobs:
         with:
           name: asic-sky130
           path: |
+            build/cockpit/
+            build/asic/postroute-cocotb.xml
+            build/asic/tt_project/src/runs/lambdahdl/final/render/*.png
+            build/asic/tt_project/src/runs/lambdahdl/final/nl/lec_postroute*.log
             build/asic/*.gds
             build/asic/*.rpt
             build/asic/*.log
