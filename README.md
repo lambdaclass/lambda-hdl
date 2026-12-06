@@ -211,6 +211,10 @@ still measures the reference. See `egraph.json` for search statistics and
 fetches the pinned dependency. The roadmap describes how to extend exploration to
 implementations with different cycle counts. [Architecture discovery](docs/ROADMAP.md#architecture-discovery)
 
+### Try the editable routing demo
+
+Open the [routing workbench](https://lambdaclass.github.io/lambda-hdl/generated/route/) and swap the selector bits. The displayed witness and repaired wiring come from the recorded Lean study. Compare two implementations at the same scale and highlight their critical signal routes. To edit the contract and run Lean, synthesis and routing again, open the [local Jupyter notebook](examples/explore/RoutingDemo.ipynb).
+
 ### Generate a network from a routing contract
 
 ```bash

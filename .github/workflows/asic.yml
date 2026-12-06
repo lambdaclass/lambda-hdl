@@ -45,6 +45,7 @@ jobs:
           path: |
             build/cockpit/
             build/asic/postroute-cocotb.xml
+            build/asic/tt_project/src/runs/lambdahdl/final/def/*.def
             build/asic/tt_project/src/runs/lambdahdl/final/render/*.png
             build/asic/tt_project/src/runs/lambdahdl/final/nl/lec_postroute*.log
             build/asic/*.gds
