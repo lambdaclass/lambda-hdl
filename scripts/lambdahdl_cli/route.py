@@ -1,5 +1,4 @@
 """Detailed route and extracted timing for a small combinational Nangate45 study."""
-import html
 import json
 import math
 import os
@@ -9,6 +8,7 @@ import subprocess
 import time
 
 from .explore import digest, pareto
+from .workbench import write_page
 
 
 ASSETS = ("lib/NangateOpenCellLibrary_typical.lib", "lef/NangateOpenCellLibrary.tech.lef",
@@ -79,34 +79,3 @@ def route_finalists(work, study, platform):
     (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     write_page(output, rows, frontier, "search.json" if "attempts" in study else "report.json")
     print(f"Routed comparison: {output / 'index.html'}", flush=True)
-
-
-def write_page(output, rows, frontier, study_report):
-    table = []
-    for row in rows:
-        folder = row["folder"]
-        preview = ""
-        if (output / folder / "layout.png").is_file():
-            preview = (f'<a href="{folder}/layout.png"><img width="96" height="96" '
-                       f'src="{folder}/layout.png" alt="Routed layout"></a>')
-        proof = Path(row["rtl"]).with_name("Experiment.lean").as_posix()
-        settings = ", ".join((row["settings"] or {}).values())
-        table.append(
-            f'<tr><td>{preview}</td><th>{html.escape(row["name"])}<small>{html.escape(settings)}</small></th>'
-            f'<td>{row["cost"]["cell_area"]:.3f}</td><td>{row["pre_route"]["abc_delay_ps"]:.2f}</td>'
-            f'<td>{row["cost"]["extracted_delay_ps"]:.2f}</td>'
-            f'<td><a href="../{proof}">Lean study</a> · <a href="../{row["rtl"]}">RTL</a> · <a href="{folder}/mapped.v">Netlist</a> · '
-            f'<a href="{folder}/routed.def">DEF</a> · <a href="{folder}/routed.spef">SPEF</a> · '
-            f'<a href="{folder}/timing.json">Timing path</a> · <a href="{folder}/openroad.log">Log</a></td></tr>')
-    page = """<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Routed candidates</title>
-<style>body{font:16px Inter,system-ui,sans-serif;margin:clamp(1em,4vw,4em);color:#172b38}
-td,th{padding:.65em;text-align:left}table{border-collapse:collapse}tr{border-bottom:1px solid #ccc}
-small{display:block;font-weight:normal}main{overflow-x:auto}a{color:#125695}</style>
-<h1>Routed candidates</h1><p>Nangate45 typical · OpenROAD detailed routing and extracted timing</p>
-<main><table><thead><tr><th>Layout</th><th>Candidate</th><th>Cell area (µm²)</th><th>ABC (ps)</th>
-<th>Routed (ps)</th><th>Artifacts</th></tr></thead><tbody>"""
-    page += "".join(table) + "</tbody></table></main><p>Pareto frontier: "
-    page += html.escape(", ".join(frontier)) + '</p><a href="report.json">Routing metadata</a> · '
-    page += f'<a href="../{study_report}">Study results</a></html>'
-    (output / "index.html").write_text(page)
