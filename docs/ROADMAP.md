@@ -2,6 +2,16 @@
 
 Open implementation and verification work is listed below. Shipped results are recorded in the [changelog](../CHANGELOG.md).
 
+## Highest-leverage priorities
+
+| Order | Deliverable | First acceptance test |
+| --- | --- | --- |
+| 1 | Clock/reset semantics and hierarchical domain bindings | Assert reset between active edges and instantiate a two-clock FIFO inside a parent whose clock names differ. Compare Lean and emitted RTL on the same edge trace. |
+| 2 | Typed data and interfaces | Round-trip a tagged payload through packing and simulation. Instantiate the interface with and without a tag field and check the emitted port widths. |
+| 3 | A flagship sequential refinement proof | Start with `DirectMappedCache16`. Relate the generated cache state to architectural memory, prove initialization and each step, then lift to finite traces with `Refinement.run_refines`. Cover eviction, refill, writes and reset. A dual-clock FIFO and pipelined RV32I core are follow-on studies. |
+| 4 | Verified lowering for a core RTL subset | Give a small netlist IR independent clocked semantics. Prove that lowering supported `HModule` designs preserves observable outputs and next state. Document excluded constructs and validate emitted text separately. |
+| 5 | Word-level discovery with proof replay | Discover the three constant products from the existing arithmetic study, replay the extracted derivation in Lean and measure shared RTL at the pinned corner. The crossbar and FIFO remain the tests of generality. |
+
 ## Verification gaps
 
 1. **Emitters are tested, not proved.** `make difftest` and `make regress` compare every backend
@@ -41,6 +51,54 @@ Open implementation and verification work is listed below. Shipped results are r
    loop of `stepModule` in the proof (a closed set is kept by every round, so the argument
    carries over, at the price of also requiring agreement on internal slots). Per-bit supports
    would need a bit-level dependency function for every `HExpr` operator.
+
+9. **Temporal assertions and progress.** Add a sequence layer over the current single-cycle
+   `HAssert`, `HAssume` and `HCover` predicates. Start with “each accepted request receives a
+   response within N cycles” and reject a controller that drops one request. Define sampling,
+   reset cancellation and overlapping requests. For eventual response, state the environmental
+   fairness assumption and prove progress over infinite executions. Track the supported LTL/SVA
+   and SMT encodings separately from bounded monitor checks.
+
+## Language and hardware modeling gaps
+
+| Area | Change to the IR, semantics or backends | Acceptance test |
+| --- | --- | --- |
+| Clock and reset | Extend `ClockDomain` and register declarations with synchronous, asynchronous and absent reset, active polarity, edge choice and explicit clock enable. Model runtime reset and legal initial states of unreset registers. Give target-specific integrated clock-gating cells an enable/timing contract. | Check reset between edges, a disabled register, falling-edge capture and a gated clock. Compare observable behavior for every permitted initial state. Measure FPGA inference and ASIC area/timing. |
+| Multi-clock hierarchy | Give `SubModInst` explicit child-to-parent clock/reset bindings. Thread them through the domain checker, CDC analysis, hierarchical stepping, SV, FIRRTL, CppSim and SMT. Preserve the primary-domain default for existing designs. | Instantiate a secondary-domain child and a multi-clock FIFO. Reject missing bindings and unsafe crossings. Exercise independent edges and specify simultaneous-edge semantics. |
+| Aggregates and interfaces | Extend the current bit/bit-vector/vector representation with typed records, enums and tagged unions. Implement `PackedStruct.packFields` and prove field round-trips. Give `FSM` named states and replace string-prefix-only `BundleSpec` wiring with checked interface records. | Connect a ready/valid tagged payload. Reject swapped fields of distinct types and preserve field and enum names in traces. |
+| Arithmetic and empty widths | Add type-level signed, unsigned and fixed-point conventions, widening multiply, division and remainder. Specify overflow, rounding and division by zero. Define when zero-width IDs and empty vectors can be erased at emission. | Cross-check signed boundary operands, full-width products and degenerate parameters across Lean, simulation and emitted RTL. |
+| Guarded methods and scheduling | Represent cross-module guarded action/value methods, implicit readiness/enables, conflicts and ordering. Integrate the ordered access semantics of `EHR2` into the scheduler. | Schedule competing calls through two children and compare the generated circuit with the specified order. Reject an unschedulable conflict. |
+| Memories | Extend single-domain, single-write memories to explicit depths, independent clocks, asymmetric port widths and true dual-port reads/writes (2R2W). Specify byte masks, out-of-range addresses, coincident writes and read-during-write modes (old, new or unspecified). | Exercise same-address collisions in each mode across Lean, SV, FIRRTL, CppSim and SMT. Instantiate a BRAM-backed async FIFO and inspect inferred primitives. |
+| Pads | Represent bidirectional pads with sampled input, output data and output enable, including release and open-drain behavior. State external pull-up and contention assumptions at the boundary. | Release and reacquire an I2C line, then check QSPI turnaround and generated top-level inout wiring. |
+| Pipelines | Add explicit stages and static checks for latency alignment, shared-resource conflicts and sideband timing. Connect generated registers to the existing AutoPipeline proof obligations. | Reject a one-cycle data/valid mismatch and overlapping use of a non-pipelined unit. Prove the correctly scheduled example across stalls. |
+
+## Tooling, simulation and SoC generators
+
+- **Debug waveforms.** Extend top-level VCD traces with internal wires, selected memory locations
+  and recursive child scopes. Preserve enum and struct names. Add FST export or conversion and
+  verify that a waveform viewer can find the failing child signal at the expected cycle.
+- **Lean-native testbenches.** Provide clock stepping, reset, drive/sample, expectations, and
+  reusable protocol drivers and monitors. Replay one backpressured transaction trace against
+  Lean, CppSim and Verilator, and compare with a cocotb harness. Report the first differing cycle.
+- **Register maps and buses.** Generate CSR RTL, documentation and C/Rust headers from one
+  declaration. Check reset values, overlapping addresses, byte enables and write-one-to-clear
+  behavior. Negotiate bus parameters at elaboration and diagnose incompatible endpoints.
+
+## Peer projects and what to compare
+
+| Projects | Comparison to run |
+| --- | --- |
+| [Sparkle](https://github.com/Verilean/sparkle), [Kami](https://github.com/mit-plv/kami), [Kôika](https://github.com/mit-plv/koika), [Cava](https://github.com/project-oak/silveroak) | Compare executable semantics, modular refinement, scheduling and lowering on a stateful example. Identify the source and target of each theorem and the trusted step to emitted RTL. |
+| [Bluespec](https://github.com/B-Lang-org/bsc), [Chisel](https://www.chisel-lang.org/), [SpinalHDL](https://spinalhdl.github.io/SpinalDoc-RTD/) | Compare guarded method calls, typed bundles, reset/domain wiring, memory inference and register-map generation on a two-domain peripheral. |
+| [Hardcaml](https://github.com/janestreet/hardcaml), [Clash](https://clash-lang.org/), [Amaranth](https://amaranth-lang.org/docs/amaranth/latest/) | Compare typed interfaces, clock/reset/enable handling, cycle testbenches and the work needed to debug a failing handshake. |
+| [Spade](https://spade-lang.org/), [Filament](https://filamenthdl.com/) | Compare how a pipeline expresses latency and resource availability, and which scheduling errors are detected before simulation. |
+| [LeanHardware](https://arxiv.org/abs/2612.05355v1), [ROVER](https://arxiv.org/abs/2406.12421), [ASPEN](https://www.csl.cornell.edu/~zhiruz/pdfs/aspen-mlcad2025.pdf) | Compare independent specifications and RTL import, word-level shared extraction, proof evidence and synthesis-guided selection. The [research guide](RESEARCH.md) defines the experiments and budgets. |
+
+Use the [changelog](../CHANGELOG.md) and [trust model](../README.md#trust-model) for the
+LambdaHDL baseline: differential simulation, sequential equivalence, induction and mutant
+checks, the Lean axiom audit, and FPGA/ASIC flows. Record the target and assumptions for
+each result. Tool support, a generated artifact and a physical board measurement are separate
+claims.
 
 ## Architecture discovery
 
