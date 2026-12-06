@@ -69,6 +69,9 @@ def main(platform):
         assert len(views) == len({r["folder"] for r in rows})
         for view in views:
             assert view["geometry"]["cells"] and view["geometry"]["wires"]
+            assert {p[0] for p in view["geometry"]["pins"]} >= {"out", "pins[0]"}
+            assert view["geometry"]["wire_um"] > 0 and view["path_nets"]
+            assert view["routing_drc"] == 0
             assert view["start"] and view["end"] and view["path"]
         assert links.paths and all((route / link).is_file() for link in links.paths)
         out = Path(tmp) / "generated"

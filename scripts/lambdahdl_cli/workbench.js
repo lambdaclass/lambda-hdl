@@ -1,5 +1,5 @@
 "use strict";
-const { results, description, rejected, routing } = JSON.parse(
+const { results, description, rejected, routing, platform } = JSON.parse(
   document.getElementById("data").textContent,
 );
 const byId = (id) => document.getElementById(id);
@@ -40,18 +40,31 @@ function variant(r) {
 const baseline = results.find((r) => r.name === "reference");
 const drawing = byId("drawing");
 let current = baseline,
-  mode = "cluster",
+  mode = "die",
   view,
   drag;
 const hiddenLayers = new Set();
 const delta = (a, b) => (b ? (((a - b) / b) * 100).toFixed(1) + "%" : "—");
 function choose(r) {
   current = r;
+  byId("picked").textContent = "";
   byId("selected").textContent = label(r);
   byId("settings").textContent = Object.values(r.settings).join(" · ") || "";
   byId("drawtitle").textContent = label(r) + " / " + variant(r);
   byId("metrics").replaceChildren();
   for (const [k, v] of [
+    [
+      "Lean evidence",
+      r === baseline ? "Reference expression" : "Equivalence proof",
+    ],
+    ["Placed cells", r.geometry.cells.length],
+    ["Signal wire length", r.geometry.wire_um + " µm"],
+    ["Signal vias", r.geometry.vias.length],
+    ["Routing time", r.routing_seconds + " s"],
+    [
+      "Detailed-router DRC",
+      r.routing_drc === null ? "Unrecorded" : r.routing_drc + " violations",
+    ],
     ["Mapped area", r.cost.cell_area.toFixed(3) + " µm²"],
     ["Post-route delay", r.cost.extracted_delay_ps.toFixed(2) + " ps"],
     [
@@ -120,6 +133,7 @@ function draw() {
       id + " · " + master,
     );
   }
+  const critical = new Set(byId("path-cells").checked ? current.path_nets : []);
   const layers = new Map();
   for (const layer of [
     ...new Set([...wires, ...vias].map((w) => w[1])),
@@ -136,8 +150,11 @@ function draw() {
     shape(
       "polyline",
       {
+        stroke: critical.has(net) ? "#ffd378" : colors[layer],
+        opacity: critical.size && !critical.has(net) ? 0.23 : 1,
         points: points.map((pt) => pt.join(",")).join(" "),
-        "stroke-width": units * 0.075,
+        "stroke-width": critical.has(net) ? 2.5 : 1.4,
+        "vector-effect": "non-scaling-stroke",
         "stroke-linecap": "square",
       },
       layers.get(layer),
@@ -181,7 +198,31 @@ function draw() {
       },
       drawing,
     );
+    txt.classList.add("cell-name");
     txt.textContent = master;
+  }
+  for (const [name, x, y] of current.geometry.pins) {
+    shape(
+      "circle",
+      { cx: x, cy: -y, r: units * 0.38, fill: "#a9ecc4" },
+      drawing,
+      name,
+    );
+    const left = x < (die[0] + die[2]) / 2;
+    const t = shape(
+      "text",
+      {
+        x: x + (left ? -1 : 1) * units,
+        y: -y,
+        "text-anchor": left ? "end" : "start",
+        "dominant-baseline": "middle",
+        fill: "#c2f2d5",
+        "font-size": units * 1.45,
+      },
+      drawing,
+    );
+    t.classList.add("pin-name");
+    t.textContent = name;
   }
   byId("layers").replaceChildren();
   for (const [layer, group] of layers) {
@@ -202,6 +243,15 @@ function draw() {
 }
 function applyView() {
   drawing.setAttribute("viewBox", view.join(" "));
+  const scale = drawing.getScreenCTM()?.a || 0;
+  if (scale)
+    drawing
+      .querySelectorAll(".pin-name")
+      .forEach((t) => t.setAttribute("font-size", 11 / scale));
+  drawing.querySelectorAll(".cell-name").forEach((t) => {
+    const px = scale * Number(t.getAttribute("font-size"));
+    t.style.display = px >= 11 && px <= 32 ? "" : "none";
+  });
 }
 function fit() {
   const geom = current.geometry;
@@ -215,13 +265,13 @@ function fit() {
       y2 = Math.max(y2, c[5]);
     }
   }
-  const pad = Math.max(x2 - x, y2 - y) * (mode === "cluster" ? 0.065 : 0.04);
+  const pad = Math.max(x2 - x, y2 - y) * (mode === "cluster" ? 0.16 : 0.13);
   view = [x - pad, -y2 - pad, x2 - x + 2 * pad, y2 - y + 2 * pad];
   applyView();
   for (const key of ["cluster", "die"])
     byId(key).setAttribute("aria-pressed", mode === key);
 }
-function zoom(scale) {
+function zoom(scale, anchor) {
   const [x, y, w, h] = view;
   const width = w * scale;
   if (
@@ -229,7 +279,9 @@ function zoom(scale) {
     width > (current.geometry.die[2] - current.geometry.die[0]) * 5
   )
     return;
-  view = [x + (w - width) / 2, y + (h * (1 - scale)) / 2, width, h * scale];
+  const cx = anchor?.x ?? x + w / 2,
+    cy = anchor?.y ?? y + h / 2;
+  view = [cx + (x - cx) * scale, cy + (y - cy) * scale, width, h * scale];
   applyView();
 }
 for (const key of ["cluster", "die"])
@@ -240,6 +292,28 @@ for (const key of ["cluster", "die"])
 byId("plus").onclick = () => zoom(0.75);
 byId("minus").onclick = () => zoom(1 / 0.75);
 byId("reset").onclick = fit;
+drawing.addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    zoom(
+      e.deltaY < 0 ? 0.85 : 1 / 0.85,
+      new DOMPoint(e.clientX, e.clientY).matrixTransform(
+        drawing.getScreenCTM().inverse(),
+      ),
+    );
+  },
+  { passive: false },
+);
+drawing.ondblclick = fit;
+drawing.onpointerup = (e) => {
+  if (!drag || Math.hypot(e.clientX - drag[0], e.clientY - drag[1]) > 4) return;
+  const title = document
+    .elementFromPoint(e.clientX, e.clientY)
+    ?.querySelector("title");
+  if (title) byId("picked").textContent = title.textContent;
+};
+byId("platform").textContent = platform;
 drawing.onpointerdown = (e) => {
   if (e.button !== 0) return;
   drag = [e.clientX, e.clientY, ...view];
@@ -301,6 +375,28 @@ if (routing) {
       row.expected +
       ".";
   };
+  const filter = el("select");
+  filter.setAttribute("aria-label", "Filter by failing selector");
+  for (const text of [
+    "All failing selectors",
+    "Selector 0",
+    "Selector 1",
+    "Selector 2",
+    "Selector 3",
+  ])
+    filter.append(el("option", text));
+  filter.onchange = () => {
+    const i = filter.selectedIndex - 1;
+    for (const o of select.options)
+      o.hidden =
+        i >= 0 && routing.rejectedWirings[Number(o.value)].selector !== i;
+    const first = Array.from(select.options).find((o) => !o.hidden);
+    if (first) {
+      select.value = first.value;
+      select.onchange();
+    } else witness.textContent = "No failures for this selector.";
+  };
+  byId("attempts").append(filter);
   select.onchange();
   byId("attempts").append(select, witness);
 } else if (description) {
@@ -382,6 +478,11 @@ for (const r of results) {
         : "",
     ),
   );
+  tr.append(
+    el("td", r.geometry.cells.length),
+    el("td", r.geometry.wire_um.toFixed(1)),
+    el("td", r.geometry.vias.length),
+  );
   byId("table").append(tr);
 }
 byId("path-cells").onchange = draw;
@@ -418,3 +519,215 @@ for (const [title, metric, secondary, digits, unit] of [
   byId("highlights").append(pick);
 }
 choose(baseline);
+
+if (routing) {
+  byId("wiring").hidden = false;
+  let swapped = false;
+  let leaves = routing.contract.slice();
+  function updateWiring() {
+    const matches = (r) =>
+      r.swap === swapped && r.leaves.every((v, i) => v === leaves[i]);
+    const failure = routing.rejectedWirings.find(matches);
+    const valid = routing.acceptedWirings.some(matches);
+    const trace = byId("trace");
+    trace.dataset.broken = !!failure;
+    trace.textContent = failure
+      ? `Recorded witness · selector ${failure.selector}, pins ${(1 << failure.expected).toString(2).padStart(4, "0")} · expected pin ${failure.expected} (1), got pin ${failure.actual} (0)`
+      : valid
+        ? `Proved in this run · leaves [${leaves.join(", ")}] · all input values`
+        : "Evidence unavailable";
+    const pins = byId("signal-pins");
+    const active = failure?.expected ?? routing.contract[1];
+    const selected = failure?.actual ?? active;
+    pins.replaceChildren();
+    for (let i = 0; i < 4; i++) {
+      const pin = el("span", "pin " + i + " · " + Number(i === active));
+      if (i === active) pin.className = "driven";
+      if (i === selected) pin.classList.add("connected");
+      pins.append(pin);
+    }
+    pins.append(el("strong", "→ out " + Number(selected === active)));
+    byId("repair").disabled = !failure;
+    byId("swap").setAttribute("aria-pressed", swapped);
+  }
+  byId("swap").onclick = () => {
+    swapped = !swapped;
+    updateWiring();
+  };
+  byId("repair").onclick = () => {
+    leaves = routing.acceptedWirings
+      .find((r) => r.swap === swapped)
+      .leaves.slice();
+    updateWiring();
+  };
+  updateWiring();
+}
+
+function comparisonPanel(initial) {
+  const panel = el("div"),
+    select = el("select");
+  select.setAttribute("aria-label", "Comparison implementation");
+  results.forEach((r) =>
+    select.append(el("option", label(r) + " · " + variant(r))),
+  );
+  select.selectedIndex = results.indexOf(initial);
+  const svg = document.createElementNS(svgNS, "svg");
+  const caption = el("p");
+  function render() {
+    const r = results[select.selectedIndex],
+      geo = r.geometry;
+    const [x, y, x2, y2] = baseline.geometry.die;
+    svg.replaceChildren();
+    if (!svg.hasAttribute("viewBox"))
+      svg.setAttribute("viewBox", [x, -y2, x2 - x, y2 - y].join(" "));
+    for (const [, , a, b, c, d] of geo.cells)
+      shape(
+        "rect",
+        { x: a, y: -d, width: c - a, height: d - b, fill: "#81949d" },
+        svg,
+      );
+    const path = new Set(r.path_nets);
+    for (const [net, layer, pts] of geo.wires) {
+      shape(
+        "polyline",
+        {
+          points: pts.map(([a, b]) => a + "," + -b).join(" "),
+          fill: "none",
+          stroke: path.has(net) ? "#ffcf76" : colors[layer],
+          opacity: path.has(net) ? 1 : 0.38,
+          "stroke-width": path.has(net) ? 2 : 1,
+          "vector-effect": "non-scaling-stroke",
+        },
+        svg,
+        net,
+      );
+    }
+    caption.textContent =
+      r.cost.cell_area.toFixed(3) +
+      " µm² · " +
+      r.cost.extracted_delay_ps.toFixed(2) +
+      " ps · " +
+      r.start +
+      " → " +
+      r.end;
+  }
+  select.onchange = render;
+  panel.append(select, svg, caption);
+  byId("pair").append(panel);
+  render();
+}
+// Identical view boxes keep die coordinates aligned across the two implementations.
+function compareZoom(event) {
+  event.preventDefault();
+  const svg = event.currentTarget;
+  const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(
+    svg.getScreenCTM().inverse(),
+  );
+  const v = svg.viewBox.baseVal,
+    k = event.deltaY < 0 ? 0.8 : 1.25;
+  const die = baseline.geometry.die;
+  const width = die[2] - die[0];
+  if (v.width * k < width / 80 || v.width * k > width * 2) return;
+  const box = [
+    point.x + (v.x - point.x) * k,
+    point.y + (v.y - point.y) * k,
+    v.width * k,
+    v.height * k,
+  ].join(" ");
+  document
+    .querySelectorAll("#pair svg")
+    .forEach((s) => s.setAttribute("viewBox", box));
+}
+comparisonPanel(baseline);
+comparisonPanel(
+  results.reduce((a, b) =>
+    a.cost.extracted_delay_ps < b.cost.extracted_delay_ps ? a : b,
+  ),
+);
+for (const svg of document.querySelectorAll("#pair svg")) {
+  svg.addEventListener("wheel", compareZoom, { passive: false });
+  svg.ondblclick = () =>
+    document.querySelectorAll("#pair select").forEach((s) => {
+      s.nextElementSibling.removeAttribute("viewBox");
+      s.onchange();
+    });
+}
+const chart = byId("pareto");
+chart.setAttribute("viewBox", "0 0 450 144");
+function axis(key, start, end) {
+  const values = results.map((r) => r.cost[key]),
+    lo = Math.min(...values),
+    hi = Math.max(...values);
+  return (v) =>
+    lo === hi
+      ? (start + end) / 2
+      : start + ((v - lo) * (end - start)) / (hi - lo);
+}
+const px = axis("cell_area", 68, 405),
+  py = axis("extracted_delay_ps", 103, 26);
+shape(
+  "path",
+  { d: "M45 16 V113 H420", stroke: "#697881", fill: "none" },
+  chart,
+);
+shape("text", { x: 4, y: 13 }, chart).textContent = "Routed delay (ps)";
+shape("text", { x: 304, y: 139 }, chart).textContent = "Cell area (µm²)";
+const coords = (r) => [px(r.cost.cell_area), py(r.cost.extracted_delay_ps)];
+shape(
+  "polyline",
+  {
+    points: results
+      .filter((r) => r.frontier)
+      .sort((a, b) => a.cost.cell_area - b.cost.cell_area)
+      .map(coords)
+      .join(" "),
+    stroke: "#a9ecc4",
+    fill: "none",
+  },
+  chart,
+);
+for (const r of results) {
+  const [cx, cy] = coords(r);
+  const dot = shape(
+    "circle",
+    {
+      cx,
+      cy,
+      r: 5,
+      fill: r.frontier ? "#a9ecc4" : "#90a9bf",
+      tabindex: 0,
+      role: "button",
+      "aria-label": r.name,
+    },
+    chart,
+    r.name +
+      " · " +
+      r.cost.cell_area +
+      " µm² · " +
+      r.cost.extracted_delay_ps.toFixed(2) +
+      " ps",
+  );
+  dot.onclick = () => choose(r);
+  dot.onkeydown = (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      choose(r);
+    }
+  };
+}
+
+for (const metric of ["cell_area", "extracted_delay_ps"]) {
+  const values = results.map((r) => r.cost[metric]);
+  for (const v of new Set([Math.min(...values), Math.max(...values)])) {
+    const xAxis = metric === "cell_area";
+    shape(
+      "text",
+      {
+        x: xAxis ? px(v) : 39,
+        y: xAxis ? 126 : py(v) + 3,
+        "text-anchor": xAxis ? "middle" : "end",
+      },
+      chart,
+    ).textContent = v.toFixed(2);
+  }
+}

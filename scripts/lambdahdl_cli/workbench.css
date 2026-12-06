@@ -619,3 +619,124 @@ footer {
   overflow-wrap: anywhere;
   color: var(--muted);
 }
+
+.lab,
+.compare {
+  padding: 16px 20px;
+  margin-bottom: 14px;
+}
+.lab:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  border-left: 3px solid var(--accent);
+}
+.lab p,
+.compare p {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.lab button,
+.compare select,
+#attempts select {
+  background: #222c33;
+  color: var(--ink);
+  padding: 6px 10px;
+  border: 1px solid #45535c;
+  border-radius: 5px;
+}
+.lab output {
+  font: 13px var(--mono);
+  color: var(--accent);
+}
+.lab output[data-broken="true"] {
+  color: #ffb698;
+}
+.lab button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.target span {
+  color: var(--ink);
+}
+#picked:not(:empty) {
+  padding: 6px 12px;
+  color: var(--accent);
+  font: 12px var(--mono);
+}
+#drawing text {
+  pointer-events: none;
+}
+.compare {
+  margin-top: 14px;
+}
+.compare summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.pair svg {
+  display: block;
+  width: 100%;
+  height: 220px;
+  background: #10171c;
+  margin-top: 7px;
+}
+#pareto {
+  display: block;
+  width: min(100%, 580px);
+  height: 150px;
+  margin: 12px auto;
+}
+#pareto circle {
+  cursor: pointer;
+}
+#pareto text {
+  font: 11px var(--mono);
+  fill: var(--muted);
+}
+@media (max-width: 680px) {
+  .lab {
+    gap: 8px;
+  }
+  .pair {
+    grid-template-columns: 1fr;
+  }
+  .pair svg {
+    height: 170px;
+  }
+  #attempts select {
+    max-width: 100%;
+  }
+}
+
+#signal-pins {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font: 12px var(--mono);
+}
+#signal-pins span {
+  border: 1px solid var(--line);
+  padding: 4px 6px;
+  color: var(--muted);
+  border-radius: 4px;
+}
+#signal-pins .driven {
+  background: #244235;
+  color: #baf3cf;
+}
+#signal-pins .connected {
+  border-bottom: 2px solid #ffc980;
+}
+.lab output {
+  flex-basis: 100%;
+}

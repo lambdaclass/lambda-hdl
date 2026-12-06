@@ -1,21 +1,23 @@
 """Build an offline inspector for the fixed Nangate45 exploration flow."""
 import html
 import json
+import math
 import re
 import shutil
 from pathlib import Path
 
 
-def route_view(folder):
+def def_view(path):
     # OpenROAD's detailed DEF writer starts each path with explicit coordinates.
     # Draw wire centerlines and via centers. The DEF remains the full layout artifact.
-    text = (folder / "routed.def").read_text()
+    text = path.read_text()
     units = int(re.search(r"UNITS DISTANCE MICRONS (\d+)", text)[1])
     die = list(map(int, re.search(r"DIEAREA \( (-?\d+) (-?\d+) \) \( (-?\d+) (-?\d+) \)", text).groups()))
-    cells = []
-    for line in (folder / "layout-cells.tsv").read_text().splitlines():
-        name, master, *box = line.split("\t")
-        cells.append([name, master, *map(int, box)])
+    pins = []
+    pin_section = re.search(r"^PINS \d+ ;(.*?)^END PINS", text, re.M | re.S)
+    if pin_section:
+        for name, x, y in re.findall(r"^\s*- (\S+) [^;]+?\+ (?:FIXED|PLACED) \( (-?\d+) (-?\d+) \)", pin_section[1], re.M):
+            pins.append([name, int(x), int(y)])
     wires = []
     vias = []
     net = ""
@@ -24,7 +26,7 @@ def route_view(folder):
         line = line.strip()
         if line.startswith("- "):
             net = line.split()[1]
-        route = re.match(r"(?:\+ ROUTED|NEW) (metal\d+) (.*)", line)
+        route = re.match(r"(?:\+ ROUTED|NEW) (\w+) (.*)", line)
         if not route:
             continue
         points = []
@@ -33,9 +35,19 @@ def route_view(folder):
                            points[-1][1] if y == "*" else int(y)])
         if len(points) > 1:
             wires.append([net, route[1], points])
-        if points and re.search(r"\) via\w+", route[2]):
+        if points and re.search(r"\) (?!MASK\b)[A-Za-z_]\w*", route[2]):
             vias.append([net, route[1], points[-1]])
-    return {"units": units, "die": die, "cells": cells, "wires": wires, "vias": vias}
+    length = sum(math.dist(a, b) for _, _, points in wires for a, b in zip(points, points[1:]))
+    return {"units": units, "die": die, "pins": pins, "wires": wires, "vias": vias,
+            "wire_um": round(length / units, 2)}
+
+
+def route_view(folder):
+    cells = []
+    for line in (folder / "layout-cells.tsv").read_text().splitlines():
+        name, master, *box = line.split("\t")
+        cells.append([name, master, *map(int, box)])
+    return {**def_view(folder / "routed.def"), "cells": cells}
 
 
 def write_page(output, rows, frontier, study_report):
@@ -49,9 +61,11 @@ def write_page(output, rows, frontier, study_report):
         directory = output / folder
         settings = next((r["settings"] for r in group if r["settings"]), {})
         check = json.loads((directory / "timing.json").read_text())["checks"][0]
+        drc = re.findall(r"\[INFO DRT-0199\]\s+Number of violations = (\d+)\.", (directory / "openroad.log").read_text())
         result = {**row, "aliases": [r["name"] for r in group], "settings": settings,
                   "frontier": any(r["name"] in frontier for r in group),
-                  "geometry": route_view(directory), "start": check["startpoint"], "end": check["endpoint"],
+                  "geometry": route_view(directory), "path_nets": sorted({p["net"] for p in check["source_path"] if p.get("net")}),
+                  "routing_drc": int(drc[-1]) if drc else None, "start": check["startpoint"], "end": check["endpoint"],
                   "path": [[p["pin"], p["arrival"] * 1e12] for p in check["source_path"]]}
         results.append(result)
         links = [("Lean study", "../" + str(Path(row["rtl"]).with_name("Experiment.lean"))),
@@ -62,7 +76,8 @@ def write_page(output, rows, frontier, study_report):
             links.append(("OpenROAD image", folder + "/layout.png"))
         anchors = ''.join(f'<a href="{html.escape(url, quote=True)}">{title}</a>' for title, url in links)
         artifacts.append(f'<template id="art-{folder}">{anchors}</template>')
-    payload = {"results": results, "description": report.get("description", ""),
+    metadata = json.loads((output / "report.json").read_text())
+    payload = {"platform": metadata.get("platform", "Unrecorded target"), "results": results, "description": report.get("description", ""),
                "rejected": [a for a in report.get("attempts", []) if a["status"] == "rejected"]}
     evidence = output.parent / "proposals.json"
     evidence_link = ""
