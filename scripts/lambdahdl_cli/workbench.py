@@ -90,6 +90,8 @@ def write_page(output, rows, frontier, study_report):
         proposals = json.loads(evidence.read_text())
         if isinstance(proposals, dict) and proposals.get("kind") == "routing4":
             payload["routing"] = proposals
+    if (output.parent / "comparison.json").is_file():
+        evidence_link += '<a href="../comparison.json">Search budgets ↗</a><a href="../egraph.json">E-graph results ↗</a>'
     shutil.copyfile(source / "layout.js", output / "layout.js")
     for ext in ("css", "js"):
         shutil.copyfile(source / ("workbench." + ext), output / ("workbench." + ext))

@@ -27,7 +27,7 @@ def platform_liberty(platform, liberty):
     return lib
 
 
-def route_finalists(work, study, platform):
+def route_finalists(work, study, platform, *, route_all=False):
     output = work / "route"
     output.mkdir()
     script = output / "route.tcl"
@@ -42,7 +42,7 @@ def route_finalists(work, study, platform):
     rows = []
     for candidate in study["candidates"]:
         name = candidate["name"]
-        if name != "reference" and name not in study["pareto"]:
+        if not route_all and name != "reference" and name not in study["pareto"]:
             continue
         fingerprint = candidate["rtl_sha256"]
         if fingerprint not in measured:
