@@ -197,7 +197,7 @@ implementations with different cycle counts. [Architecture discovery](docs/ROADM
 lambda-hdl explore examples/explore/Routing.lean --route-nangate45 "$NANGATE45"
 ```
 
-Give `Routing.study` a two-bit selector, four one-bit source expressions and a function
+Give `Routing.discover` a two-bit selector, four one-bit source expressions and a function
 from selector value to source index. The generator enumerates all 256 leaf assignments
 in each of two selector orders. Each legal wiring yields a balanced mux tree and a
 one-hot decoder, with a Lean proof for every input environment. For every rejected
