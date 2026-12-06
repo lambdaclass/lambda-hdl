@@ -127,14 +127,38 @@ benchmarks and routed workbench.
 | Open milestone | Evidence required |
 | --- | --- |
 | Extend the four-input routing generator to Plumb | The [one-output generator](../examples/explore/Routing.lean) recovers the mux baseline at fixed pins. Next prove multiple outputs with shared decoding, output enables and dedicated connections against the chip routing contract. |
-| Search stateful architectures | Run register and RAM FIFOs through the same study interface. Prove order, reset, backpressure and promised progress. Compose one FIFO with a controller. |
+| Search stateful architectures | The synchronous FIFO study is underway. Complete its [proof and routing checks](#synchronous-fifo-study-in-progress), then use the same contract to evaluate RAM-backed storage and composition with a controller. |
 | Extend LambdaSat | Replay explanations, validate conditional and inferred rules, and compare extraction and synthesis-guided policies under equal budgets. |
 | Import RTL and automate refinement | Check the counter against an independent model, clarify a FIFO using a distinguishing trace, then evaluate on the LeanHardware benchmark. |
-| Demonstrate transfer | Freeze rules and budgets after the crossbar and FIFO. Evaluate a previously unseen protocol controller and publish failures and routed results. |
+| Demonstrate transfer | Freeze the contract, rules and budgets before evaluating a held-out protocol controller. Compare a hand-designed baseline, enumeration and agent-guided search at equal synthesis and routing budgets. Publish routed tradeoffs, failures, ties, elapsed time, model cost and human intervention. |
 
 The combinational and sequential milestones below specify the proof obligations.
 Physical follow-ups include geometry-guided finalist selection, a reproducible UART
 turnaround benchmark and incremental post-route ECO validation. [Experiment designs](RESEARCH.md#evidence-and-comparisons)
+
+### Synchronous FIFO study in progress
+
+The implementation underway defines a bounded queue with two policies for a push
+and pop on the same edge while full. One policy accepts the incoming word as the
+old head leaves. The other pops the head and makes the producer retry. The draft
+includes shift-register and circular-buffer implementations, finite-trace refinement
+declarations for both, a broken write-pointer wraparound variant, and trace export.
+The shipped [enqueue control study](../examples/explore/Enqueue.lean) measures a
+single combinational signal. The complete queue study has separate acceptance checks:
+
+1. Build and audit both refinement theorems from a clean checkout. For both policies,
+   check reset during operation, output stability under backpressure, and the order
+   of accepted words. State the downstream readiness assumption for any progress claim.
+2. Replay the trace that distinguishes the policies and a failing trace for the
+   wraparound mutant. Show the expected and observed interface values on the first
+   differing cycle in the workbench.
+3. Route both architectures at depths 4, 8 and 16, holding payload width, policy,
+   pin placement and clock constraint fixed within each comparison. Publish cell
+   area and extracted timing for each design, including ties and failed runs.
+
+Use the registers, enables, muxes and synchronous reset exercised here as the first
+target for the [verified lowering milestone](#highest-leverage-priorities). The
+multi-clock hierarchy and cache refinement milestones have their own acceptance tests.
 
 ### Implementation ownership
 
