@@ -71,6 +71,8 @@ def main(platform):
             assert view["geometry"]["cells"] and view["geometry"]["wires"]
             assert {p[0] for p in view["geometry"]["pins"]} >= {"out", "pins[0]"}
             assert view["geometry"]["wire_um"] > 0 and view["path_nets"]
+            assert view["axioms"] is not None
+            assert set(view["axioms"]) <= {"propext", "Quot.sound", "Classical.choice"}
             assert view["routing_drc"] == 0
             assert view["start"] and view["end"] and view["path"]
         assert links.paths and all((route / link).is_file() for link in links.paths)

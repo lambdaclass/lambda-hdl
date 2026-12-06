@@ -215,6 +215,16 @@ implementations with different cycle counts. [Architecture discovery](docs/ROADM
 
 Open the [routing workbench](https://lambdaclass.github.io/lambda-hdl/generated/route/) and swap the selector bits. The displayed witness and repaired wiring come from the recorded Lean study. Compare two implementations at the same scale and highlight their critical signal routes. To edit the contract and run Lean, synthesis and routing again, open the [local Jupyter notebook](examples/explore/RoutingDemo.ipynb).
 
+### Inspect an existing physical layout
+
+The evidence cockpit opens the Sky130 UART/FIFO's routed DEF with the same pin, layer, pan, zoom and cell inspector used for the routed design studies. The surrounding cockpit provides the signoff report, netlist equivalence and gate-simulation evidence. For a standalone layout run:
+
+```sh
+lambda-hdl ui --layout-def routed.def --cell-lef library.lef --target Sky130A
+```
+
+Supply an OpenROAD-written DEF with a rectangular die. The optional macro LEF supplies cell sizes. DEF-only inspection shows regular signal routes, vias and pins. Importing a layout supplies no Lean proof or timing measurement. In an exploration run, the comparison table records the actual transitive axioms of the exported Lean study when available. Older runs show an unrecorded audit.
+
 ### Generate a network from a routing contract
 
 ```bash

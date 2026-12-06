@@ -1,5 +1,5 @@
 """Local, offline index of LambdaHDL evidence produced by the existing tools."""
-from .workbench import def_view
+from .workbench import physical_layout
 from datetime import datetime, timezone
 from html import escape
 import json
@@ -42,25 +42,6 @@ def record_check(root, target, directory):
         json.dump(record, f)
     os.replace(f.name, directory / (target + ".json"))
     return result.returncode
-
-
-def signal_layers(path):
-    """Display regular routed nets from the final DEF alongside the full KLayout render."""
-    geo = def_view(path)
-    groups = {}
-    for _, layer, points in geo["wires"]:
-        groups.setdefault(layer, []).append("M" + " ".join(f"{x},{-y}" for x, y in points))
-    colors = ["#9aabc2", "#68dbcd", "#cea8ef", "#ffbb74", "#ef91ae", "#a7da82"]
-    controls, paths = [], []
-    for i, layer in enumerate(sorted(groups)):
-        color = colors[i % len(colors)]
-        controls.append(f'<label><input type="checkbox" checked data-index="{i}">{escape(layer)}</label>')
-        paths.append(f'<path stroke="{color}" d="{" ".join(groups[layer])}"/>')
-    x, y, right, top = geo["die"]
-    return ('<details id="sky-map"><summary>Inspect routed signal layers</summary>'
-            + f'<p>{len(groups)} layers · {geo["wire_um"]:,.1f} µm of signal routes · {len(geo["vias"]):,} vias</p>'
-            + " ".join(controls) + f'<svg viewBox="{x} {-top} {right-x} {top-y}" role="img" aria-label="Sky130 routed signals" '
-            + f'fill="none" stroke-width="{geo["units"] * 0.20}">' + "".join(paths) + '</svg></details>')
 
 
 def page(root, output, explore):
@@ -168,7 +149,15 @@ def page(root, output, explore):
 
     routed_def = next((final / "def").glob("*.def"), None)
     if routed_def:
-        layout += signal_layers(routed_def) + link(routed_def, "Download routed DEF")
+        pdk = Path(os.environ.get("PDK_ROOT", root / ".pdk"))
+        lef = pdk / "sky130A/libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef"
+        viewer = output.parent / "sky130-layout.html"
+        # Keep the cockpit portable even when it is saved under a custom name.
+        if viewer == output:
+            viewer = output.parent / "sky130-inspector.html"
+        viewer.write_text(physical_layout(routed_def, lef if lef.is_file() else None, "Sky130A"))
+        layout += link(viewer, "Open interactive layout") + " " + link(routed_def, "Download routed DEF")
+        layout += f'<iframe loading="lazy" title="Sky130 layout inspector" style="width:100%;height:460px;border:0" src="{url(viewer)}"></iframe>'
 
     studies = []
     if (explore / "report.json").is_file():
@@ -228,9 +217,15 @@ def plot(report, routed, index):
 
 def run_ui(args):
     root = args.root.resolve()
-    output = (args.out or root / "build/cockpit/index.html").resolve()
+    output = (args.out or root / ("build/cockpit/imported-layout.html" if args.layout_def else "build/cockpit/index.html")).resolve()
     explore = (args.explore_dir or root / "gen/explore").resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
+    if args.layout_def:
+        output.write_text(physical_layout(args.layout_def, args.cell_lef, args.target))
+        print(output.as_uri(), flush=True)
+        if not args.no_open:
+            webbrowser.open(output.as_uri())
+        return 0
     failed = False
     for target in dict.fromkeys(args.check):
         if record_check(root, target, root / "build/cockpit/checks"):

@@ -49,9 +49,13 @@ elab "#export_study " d:ident onlyRef:(" allow_reference_only")? : command => do
     unless extra.isEmpty do throwErrorAt d "proposal report depends on disallowed axioms {extra}"
     `(some $(mkIdent reportName))
   else `(none)
+  let audit := Lean.Syntax.mkStrLit (Lean.Json.mkObj [
+    ("study", Lean.toJson decl.toString),
+    ("axioms", Lean.toJson (axioms.toList.map (·.toString)))]).compress
   let mainId := mkIdent `main
   elabCommand (← `(def $mainId (args : List String) : IO Unit := do
     let [dir] := args | throw <| IO.userError "expected one output directory"
-    Study.emit $d dir $allowRef $report))
+    Study.emit $d dir $allowRef $report
+    IO.FS.writeFile (System.FilePath.mk dir / "axioms.json") $audit))
 
 end LambdaHDL.Explore

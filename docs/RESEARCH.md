@@ -1,5 +1,6 @@
 # Hardware discovery research
 
+See the [index of papers, tools, physical demonstrations and Plumb competitors](COMPARISONS.md).
 A study asks which implementations meet a fixed behavior, interface and timing contract on a particular target. The [delivery roadmap](ROADMAP.md#architecture-discovery) tracks implementation. The experiments below describe how to decide whether a technique earns a place in the framework.
 
 ## Where each idea belongs

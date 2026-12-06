@@ -67,11 +67,15 @@ def write_page(output, rows, frontier, study_report):
                   "geometry": route_view(directory), "path_nets": sorted({p["net"] for p in check["source_path"] if p.get("net")}),
                   "routing_drc": int(drc[-1]) if drc else None, "start": check["startpoint"], "end": check["endpoint"],
                   "path": [[p["pin"], p["arrival"] * 1e12] for p in check["source_path"]]}
+        audit = output.parent / Path(row["rtl"]).with_name("axioms.json")
+        result["axioms"] = json.loads(audit.read_text())["axioms"] if audit.is_file() else None
         results.append(result)
         links = [("Lean study", "../" + str(Path(row["rtl"]).with_name("Experiment.lean"))),
                  ("Input RTL", "../" + row["rtl"]), ("Mapped netlist", folder + "/mapped.v"),
                  ("Routed DEF", folder + "/routed.def"), ("SPEF", folder + "/routed.spef"),
                  ("Timing path", folder + "/timing.json"), ("OpenROAD log", folder + "/openroad.log")]
+        if audit.is_file():
+            links.append(("Study axiom audit", "../" + audit.relative_to(output.parent).as_posix()))
         if (directory / "layout.png").is_file():
             links.append(("OpenROAD image", folder + "/layout.png"))
         anchors = ''.join(f'<a href="{html.escape(url, quote=True)}">{title}</a>' for title, url in links)
@@ -86,10 +90,52 @@ def write_page(output, rows, frontier, study_report):
         proposals = json.loads(evidence.read_text())
         if isinstance(proposals, dict) and proposals.get("kind") == "routing4":
             payload["routing"] = proposals
+    shutil.copyfile(source / "layout.js", output / "layout.js")
     for ext in ("css", "js"):
         shutil.copyfile(source / ("workbench." + ext), output / ("workbench." + ext))
     page = (source / "workbench.html").read_text().replace("@@STUDY@@", study_report)
+    page = page.replace("@@LAYOUT@@", (source / "layout.html").read_text())
     page = page.replace("@@EVIDENCE@@", evidence_link)
     page = page.replace("@@ARTIFACTS@@", "".join(artifacts))
     page = page.replace("@@DATA@@", json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c"))
     (output / "index.html").write_text(page)
+
+
+def physical_layout(path, cell_lef=None, target=None):
+    """Render the same interactive inspector for a routed OpenROAD DEF.
+
+    LEF supplies oriented macro dimensions. Without it display the signal
+    geometry and IO pins, leaving cell outlines unavailable.
+    """
+    source = Path(__file__).parent
+    geo = def_view(path)
+    geo["cells"] = []
+    if cell_lef:
+        sizes = {}
+        for name, width, height in re.findall(
+            r"^MACRO\s+(\S+).*?^\s*SIZE\s+([\d.]+)\s+BY\s+([\d.]+)\s*;",
+            cell_lef.read_text(), re.M | re.S,
+        ):
+            sizes[name] = [round(geo["units"] * float(v)) for v in (width, height)]
+        components = re.search(r"^COMPONENTS \d+ ;(.*?)^END COMPONENTS", path.read_text(), re.M | re.S)
+        if components:
+            for inst, master, x, y, orientation in re.findall(
+                r"^\s*- (\S+) (\S+)[^;]*?\+ (?:FIXED|PLACED|COVER) \( (-?\d+) (-?\d+) \) (\w+)",
+                components[1], re.M,
+            ):
+                if master in sizes:
+                    w, h = sizes[master]
+                    if orientation in ("W", "E", "FW", "FE"):
+                        w, h = h, w
+                    x, y = int(x), int(y)
+                    geo["cells"].append([inst, master, x, y, x+w, y+h])
+    data = json.dumps({"geometry": geo, "path": [], "path_nets": []}, separators=(",", ":")).replace("<", "\\u003c")
+    layout = (source / "layout.html").read_text()
+    label = html.escape(" · ".join(filter(None, [target, path.stem])))
+    layout = layout.replace('<span id="drawtitle"></span>', f'<span id="drawtitle">{label}</span>')
+    return (f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{label}</title>'
+            + '<style>' + (source / "workbench.css").read_text() + '.canvas{min-height:65vh}</style>'
+            + layout + f'<p>{len(geo["cells"]):,} cell outlines · {geo["wire_um"]:,.1f} µm signal routes · {len(geo["vias"]):,} signal vias</p>'
+            + f'<script id="physical-data" type="application/json">{data}</script><script>'
+            + (source / "layout.js").read_text()
+            + 'layoutInspector().show(JSON.parse(byId("physical-data").textContent));</script></html>')
