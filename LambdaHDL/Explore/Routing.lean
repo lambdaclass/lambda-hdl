@@ -49,8 +49,8 @@ private def assignment (table : Table) := addresses.map fun i => (table i).toNat
 
 /-- Reject illegal routing before synthesis and retain its first mismatching selector.
 Every emitted tree and decoder carries a proof for arbitrary source values. -/
-def study (inputs : List PortDecl) (sel : HExpr (.bv 2))
-    (pin : BitVec 2 → HExpr (.bv 1)) (spec : Table) : Study (.bv 1) := Id.run do
+def discover (inputs : List PortDecl) (sel : HExpr (.bv 2))
+    (pin : BitVec 2 → HExpr (.bv 1)) (spec : Table) : Study (.bv 1) × Lean.Json := Id.run do
   let mut alternatives := []
   let mut rejected : Array Lean.Json := #[]
   let mut accepted : Array Lean.Json := #[]
@@ -71,12 +71,9 @@ def study (inputs : List PortDecl) (sel : HExpr (.bv 2))
             ("swap", Lean.toJson swap), ("leaves", Lean.toJson (assignment leaf)),
             ("selector", Lean.toJson i.toNat), ("expected", Lean.toJson (spec i).toNat),
             ("actual", Lean.toJson (leaf (address swap i)).toNat)]
-  return {
-    inputs
-    reference := reference sel pin spec
-    alternatives
-    proposalReport := some <| Lean.Json.mkObj [("kind", "routing4"),
+  let report := Lean.Json.mkObj [("kind", "routing4"),
       ("contract", Lean.toJson (assignment spec)), ("acceptedWirings", .arr accepted),
-      ("rejectedWirings", .arr rejected)] }
+      ("rejectedWirings", .arr rejected)]
+  return (⟨inputs, reference sel pin spec, alternatives⟩, report)
 
 end LambdaHDL.Explore.Routing

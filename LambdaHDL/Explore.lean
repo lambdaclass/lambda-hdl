@@ -16,10 +16,9 @@ structure Study (t : HType) where
   inputs : List PortDecl
   reference : HExpr t
   alternatives : List (Alternative reference)
-  proposalReport : Option Lean.Json := none
 
 /-- Emit checked modules with identical boundaries. File names are independent of user labels. -/
-def Study.emit {t : HType} (s : Study t) (dir : System.FilePath) (allowReferenceOnly := false) : IO Unit := do
+def Study.emit {t : HType} (s : Study t) (dir : System.FilePath) (allowReferenceOnly := false) (proposalReport : Option Lean.Json := none) : IO Unit := do
   let entries := ("reference", s.reference) :: s.alternatives.map fun a => (a.name, a.expr)
   let names := entries.map Prod.fst
   if (!allowReferenceOnly && s.alternatives.isEmpty) || names.eraseDups != names || names.any String.isEmpty then
@@ -29,7 +28,7 @@ def Study.emit {t : HType} (s : Study t) (dir : System.FilePath) (allowReference
     if let .error msg := Check.checkDesign { top := m.name, modules := [m] } then
       throw <| IO.userError msg
     IO.FS.writeFile (dir / s!"{i}.sv") (Backend.Verilog.emitSingleModule m)
-  if let some report := s.proposalReport then
+  if let some report := proposalReport then
     IO.FS.writeFile (dir / "proposals.json") report.compress
   IO.FS.writeFile (dir / "names.json") (Lean.toJson names).compress
 
@@ -42,9 +41,17 @@ elab "#export_study " d:ident onlyRef:(" allow_reference_only")? : command => do
   unless extra.isEmpty do
     throwErrorAt d "study depends on disallowed axioms {extra}"
   let allowRef := if onlyRef.isSome then mkIdent ``true else mkIdent ``false
+  -- A study may provide a separate JSON declaration named <study>ProposalReport.
+  let reportName := decl.appendAfter "ProposalReport"
+  let report ← if (← getEnv).contains reportName then do
+    let extra := (← liftCoreM <| collectAxioms reportName).filter fun a =>
+      ![``propext, ``Classical.choice, ``Quot.sound].contains a
+    unless extra.isEmpty do throwErrorAt d "proposal report depends on disallowed axioms {extra}"
+    `(some $(mkIdent reportName))
+  else `(none)
   let mainId := mkIdent `main
   elabCommand (← `(def $mainId (args : List String) : IO Unit := do
     let [dir] := args | throw <| IO.userError "expected one output directory"
-    Study.emit $d dir $allowRef))
+    Study.emit $d dir $allowRef $report))
 
 end LambdaHDL.Explore
