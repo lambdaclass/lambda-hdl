@@ -4,6 +4,12 @@ All notable changes and architectural milestones in `lambda-hdl` are documented 
 
 ## [Unreleased]
 
+### Added — local evidence cockpit
+
+- `lambda-hdl ui` opens the Sky130 KLayout preview, signoff measurements, verification
+  records and exploration plots in a local HTML file. Optional `--check` targets
+  record the command exit status and full log. [Usage](README.md#local-evidence-cockpit)
+
 ### Added — hardware discovery and routed comparisons
 
 - Added [contract-driven four-input routing](examples/explore/Routing.lean). Lean

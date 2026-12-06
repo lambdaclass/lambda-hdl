@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from .cockpit import TARGETS, run_ui
 from .explore import run
 from .search import search
 from .route import route_finalists, platform_liberty
@@ -20,6 +21,13 @@ def positive(value):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="lambda-hdl", description="Explore and verify hardware implementations.")
     commands = parser.add_subparsers(dest="command", required=True)
+    ui = commands.add_parser("ui", help="open a local cockpit from existing build and exploration artifacts")
+    ui.add_argument("--root", type=Path, default=Path.cwd(), help="LambdaHDL project checkout")
+    ui.add_argument("--explore-dir", type=Path, help="an exploration run or parent of run directories")
+    ui.add_argument("--out", type=Path, help="output HTML (default: build/cockpit/index.html)")
+    ui.add_argument("--no-open", action="store_true", help="write the cockpit without launching a browser")
+    ui.add_argument("--check", action="append", choices=TARGETS, default=[],
+                    help="run and record this make target before opening the cockpit (repeatable)")
     explore = commands.add_parser("explore", help="prove equivalent circuits and compare synthesis costs")
     explore.add_argument("study", type=Path, help="Lean file defining a top-level study")
     explore.add_argument("--out", type=Path, default=Path("gen/explore"), help="parent of fresh run directories")
@@ -34,6 +42,12 @@ def main(argv=None):
     explore.add_argument("--trials", type=positive, help="maximum proposals (default: 5 live, all offline)")
     explore.add_argument("--ollama-url", metavar="URL", help="Ollama base URL (default: http://localhost:11434)")
     args = parser.parse_args(argv)
+    if args.command == "ui":
+        try:
+            return run_ui(args)
+        except (OSError, ValueError) as exc:
+            print(f"lambda-hdl ui: {exc}", file=sys.stderr)
+            return 1
     if args.ollama_url and not args.ollama:
         parser.error("--ollama-url requires --ollama")
     searching = args.ollama or args.replay or args.enumerate

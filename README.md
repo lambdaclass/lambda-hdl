@@ -148,6 +148,26 @@ nix develop .#asic --command make asic   # sky130 hardening with LibreLane: GDS,
 DIFFTEST_N=300 make difftest             # deeper random differential run
 ```
 
+## Local evidence cockpit
+
+Run `lambda-hdl ui` from the project checkout to open an offline HTML report. It reads
+`build/asic/signoff.rpt`, the LibreLane KLayout render, post-route equivalence logs,
+and studies under `gen/explore/run-*`. Select a plotted point to locate its candidate
+in the table. A routed study links to its layout inspector.
+
+```sh
+lambda-hdl ui --no-open
+lambda-hdl ui --explore-dir path/to/run-directory
+lambda-hdl ui --check audit --check bmc --check lec
+```
+
+The default command only reads artifacts and writes `build/cockpit/index.html`.
+Each optional `--check` runs that Make target, records its exit status, timestamp
+and log, and propagates failure. Use the ASIC shell for `--check asic`, which runs
+the existing ASIC build. The ASIC CI artifact includes the cockpit and its physical
+evidence. Missing records show as unrecorded. An individual zero-violation count
+establishes only that check's reported result. See the [tapeout scorecard](docs/ROADMAP.md#evidence-cockpit-and-tapeout-scorecard).
+
 ## Explore hardware with the CLI
 
 From a LambdaHDL checkout, enter the Nix dev shell. It puts `lambda-hdl`, Lean and Yosys
