@@ -193,7 +193,7 @@ implementations with different cycle counts. [Architecture discovery](docs/ROADM
 
 ### Route the finalists
 
-[Open the hosted mux comparison](https://unbalancedparentheses.github.io/lambda-hdl/route/).
+[Open the hosted mux comparison](https://lambdaclass.github.io/lambda-hdl/route/).
 
 Compare the reference and every synthesis Pareto finalist on the same physical target.
 This example enumerates the four-input mux study, then runs OpenROAD detailed routing
