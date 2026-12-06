@@ -36,7 +36,11 @@ def main(platform):
         page = (route / "index.html").read_text()
         links.feed(page)
         embedded = re.search(r'<script id="data" type="application/json">(.*?)</script>', page, re.S)
-        views = json.loads(embedded[1])["results"]
+        payload = json.loads(embedded[1])
+        assert payload["description"] == search["description"]
+        assert payload["rejected"] == [a for a in search["attempts"] if a["status"] == "rejected"]
+        assert len(payload["rejected"]) == 4
+        views = payload["results"]
         assert len(views) == len({r["folder"] for r in rows})
         for view in views:
             assert view["geometry"]["cells"] and view["geometry"]["wires"]

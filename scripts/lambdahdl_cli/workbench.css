@@ -598,3 +598,24 @@ footer {
     grid-column: auto;
   }
 }
+
+#rejections {
+  margin: 0 0 16px;
+  color: var(--ink);
+}
+#rejections summary {
+  cursor: pointer;
+}
+#attempts {
+  padding: 10px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+#attempts details {
+  padding: 6px;
+}
+#attempts pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
