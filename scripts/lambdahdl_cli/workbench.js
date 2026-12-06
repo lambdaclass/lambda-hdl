@@ -98,7 +98,11 @@ function draw() {
     },
     g,
   );
+  const pathCells = new Set(
+    current.path.map(([pin]) => pin.slice(0, pin.lastIndexOf("/"))),
+  );
   for (const [id, master, x, y, x2, y2] of cells) {
+    const highlighted = byId("path-cells").checked && pathCells.has(id);
     shape(
       "rect",
       {
@@ -106,8 +110,8 @@ function draw() {
         y,
         width: x2 - x,
         height: y2 - y,
-        fill: "#263640",
-        stroke: "#68808c",
+        fill: highlighted ? "#755c30" : "#304958",
+        stroke: highlighted ? "#ffcd76" : "#869fae",
         "stroke-width": units * 0.025,
       },
       g,
@@ -161,10 +165,13 @@ function draw() {
         y: -(y + y2) / 2,
         fill: "#e7edf0",
         "text-anchor": "middle",
+        "dominant-baseline": "central",
+        transform:
+          y2 - y > x2 - x ? `rotate(-90 ${(x + x2) / 2} ${-(y + y2) / 2})` : "",
         "font-family": "monospace",
         "font-size": Math.min(
-          units * 0.17,
-          ((x2 - x) / Math.max(master.length, 1)) * 1.45,
+          units * 0.37,
+          (Math.max(x2 - x, y2 - y) / Math.max(master.length, 1)) * 1.45,
         ),
         stroke: "#142028",
         "stroke-width": units * 0.04,
@@ -206,7 +213,7 @@ function fit() {
       y2 = Math.max(y2, c[5]);
     }
   }
-  const pad = Math.max(x2 - x, y2 - y) * 0.23;
+  const pad = Math.max(x2 - x, y2 - y) * (mode === "cluster" ? 0.065 : 0.04);
   view = [x - pad, -y2 - pad, x2 - x + 2 * pad, y2 - y + 2 * pad];
   applyView();
   for (const key of ["cluster", "die"])
@@ -292,5 +299,32 @@ for (const r of results) {
     ),
   );
   byId("table").append(tr);
+}
+byId("path-cells").onchange = draw;
+for (const [title, metric, secondary, digits, unit] of [
+  ["Smallest layout", "cell_area", "extracted_delay_ps", 3, "µm²"],
+  ["Fastest layout", "extracted_delay_ps", "cell_area", 2, "ps"],
+]) {
+  // Break ties using the other measured cost so the shortcut selects a frontier design.
+  const best = results.reduce((a, b) =>
+    b.cost[metric] < a.cost[metric] ||
+    (b.cost[metric] === a.cost[metric] && b.cost[secondary] < a.cost[secondary])
+      ? b
+      : a,
+  );
+  const pick = el("button", undefined, "highlight");
+  pick.append(
+    el("small", title),
+    el("strong", best.cost[metric].toFixed(digits) + " " + unit),
+    el(
+      "span",
+      label(best) +
+        (best.settings.address_order
+          ? " · " + best.settings.address_order
+          : ""),
+    ),
+  );
+  pick.onclick = () => choose(best);
+  byId("highlights").append(pick);
 }
 choose(baseline);

@@ -11,7 +11,7 @@ class ReportLinks(HTMLParser):
         self.links = set()
 
     def handle_starttag(self, tag, attrs):
-        self.links.update(value for key, value in attrs if key in ("href", "src"))
+        self.links.update(value for key, value in attrs if key in ("href", "src") and not value.startswith("https://"))
 
 
 def stage(run, destination):

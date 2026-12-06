@@ -1,15 +1,16 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>Routed design explorer · LambdaHDL</title><link rel="stylesheet" href="workbench.css"><script defer src="workbench.js"></script></head>
 <body>
-<header><div class="brand"><b class="mark">λ</b> LambdaHDL <span class="brandsep">/</span><span class="brandapp">Workbench</span></div><nav><a href="../@@STUDY@@">Study results ↗</a><a href="report.json">Run metadata ↗</a></nav></header>
+<header><div class="brand"><b class="mark">λ</b> LambdaHDL <span class="brandsep">/</span><span class="brandapp">Workbench</span></div><nav><a href="https://github.com/lambdaclass/lambda-hdl/blob/main/CHANGELOG.md">Changelog ↗</a><a href="../@@STUDY@@">Study results ↗</a><a href="report.json">Run metadata ↗</a></nav></header>
 <main>
 <section class="heading"><div><h1>Routed design explorer</h1><p id="summary"></p></div><div class="target"><i></i>Nangate45 <span>/</span> Typical</div></section>
+<div class="highlights" id="highlights" aria-label="Best measured implementations"></div>
 <div class="workspace">
 <aside class="candidates pane"><h2>Implementations <span id="count"></span></h2><div id="choices" aria-label="Select implementation"></div></aside>
 <section class="viewer pane"><div class="bar"><h2><span class="cross">⌖</span> Layout inspector</h2><div class="switch"><button id="cluster" aria-pressed="true">Cells</button><button id="die" aria-pressed="false">Full die</button></div></div>
 <div class="canvas"><div class="canvas-label"><i></i><span id="drawtitle"></span></div><svg id="drawing" role="img" aria-label="Routed signal wires, vias and standard cells"></svg><div class="tools"><button id="minus" aria-label="Zoom out">−</button><button id="plus" aria-label="Zoom in">+</button><button id="reset" aria-label="Reset view">⌖</button></div></div>
 <div class="legend"><span>LAYERS</span><div id="layers" aria-label="Visible routing layers"></div></div></section>
-<aside class="inspector pane"><h2>Implementation details</h2><h3 id="selected"></h3><p class="tags" id="settings"></p><dl id="metrics"></dl><h4>Critical path</h4><div id="endpoints"></div><details><summary>Path arrivals</summary><ol id="arrivals"></ol></details><h4>Artifacts</h4><div id="files"></div></aside>
+<aside class="inspector pane"><h2>Implementation details</h2><h3 id="selected"></h3><p class="tags" id="settings"></p><dl id="metrics"></dl><h4>Critical path</h4><div id="endpoints"></div><label class="path-toggle"><input type="checkbox" id="path-cells"> Highlight cells on this path</label><details><summary>Path arrivals</summary><ol id="arrivals"></ol></details><h4>Artifacts</h4><div id="files"></div></aside>
 </div>
 <section class="comparison pane"><div class="bar"><h2>Implementation comparison</h2><span class="key"><i></i> Pareto frontier</span></div><div class="scroll"><table><thead><tr><th>Implementation</th><th>Cell area <small>µm²</small></th><th>Synthesis <small>ps</small></th><th>Post-route <small>ps</small></th><th>Delay vs. reference</th></tr></thead><tbody id="table"></tbody></table></div></section>
 <footer>OpenROAD · Detailed routing + extracted timing <span>LambdaHDL / Explore</span></footer>

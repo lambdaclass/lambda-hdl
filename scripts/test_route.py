@@ -14,7 +14,7 @@ class Links(HTMLParser):
         self.paths = []
 
     def handle_starttag(self, tag, attrs):
-        self.paths.extend(value for key, value in attrs if key in ("href", "src"))
+        self.paths.extend(value for key, value in attrs if key in ("href", "src") and not value.startswith("https://"))
 
 
 def main(platform):
