@@ -17,14 +17,24 @@ TARGETS = {"audit": "Lean axiom audit", "bmc": "Z3, Spacer, covers and mutants",
            "lec": "Sequential RTL equivalence", "asic": "Sky130 flow through gate-level simulation"}
 
 
+def revision(root):
+    commit = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=root,
+                            capture_output=True, text=True, check=False)
+    if commit.returncode:
+        return ""
+    state = subprocess.run(["git", "status", "--porcelain"], cwd=root,
+                           capture_output=True, text=True, check=False)
+    return commit.stdout.strip()[:12] + (" (working tree)" if state.stdout.strip() else "")
+
+
 def record_check(root, target, directory):
     directory.mkdir(parents=True, exist_ok=True)
+    before = revision(root)
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with tempfile.NamedTemporaryFile(dir=directory, prefix=target + "-", suffix=".log", delete=False) as log:
         result = subprocess.run(["make", target], cwd=root, stdout=log, stderr=subprocess.STDOUT)
-    revision = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=root,
-                              capture_output=True, text=True, check=False)
-    record = {"revision": revision.stdout.strip(), "limited": target == "asic" and os.getenv("ASIC_SKIP_PNR") == "1",
+    after = revision(root)
+    record = {"revision": before if before == after else before + " → " + after, "limited": target == "asic" and os.getenv("ASIC_SKIP_PNR") == "1",
               "target": target, "started": started, "exit_code": result.returncode,
               "log": Path(log.name).name}
     with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as f:
@@ -60,7 +70,7 @@ def page(root, output, explore):
             if item["target"] != target or type(item["exit_code"]) is not int or not log.is_file():
                 raise ValueError("Incomplete record")
             verdict = "Failed" if item["exit_code"] else ("Partial" if item.get("limited") else "Passed")
-            label = str(item["started"]) + " · " + item.get("revision", "")[:10] + " · log"
+            label = str(item["started"]) + " · " + item.get("revision", "") + " · log"
             checks.append(row(name, verdict, link(log, label)))
         except FileNotFoundError:
             checks.append(row(name, "Unrecorded", f'<code>lambda-hdl ui --check {target}</code>'))
