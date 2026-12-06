@@ -10,6 +10,11 @@ All notable changes and architectural milestones in `lambda-hdl` are documented 
   records and exploration plots in a local HTML file. Optional `--check` targets
   record the command exit status and full log. [Usage](README.md#local-evidence-cockpit)
 
+- The workbench now opens a routed DEF, including the Sky130 UART/FIFO layout, and
+  shows the recorded Lean axioms for exploration studies when available. In the
+  routing demo you can change a selector, inspect a mismatch and its repair, and
+  compare critical paths across layouts. [Interactive demo](https://lambdaclass.github.io/lambda-hdl/generated/route/) · [Layout inspection](https://github.com/lambdaclass/lambda-hdl/pull/33)
+
 ### Added — hardware discovery and routed comparisons
 
 - Added [contract-driven four-input routing](examples/explore/Routing.lean). Lean
@@ -17,7 +22,12 @@ All notable changes and architectural milestones in `lambda-hdl` are documented 
   source mismatch for each rejected wiring. The generated study reproduces the
   four hand-written alternatives at identical RTL hashes and routed measurements.
   [Explore the results](https://lambdaclass.github.io/lambda-hdl/generated/route/)
-
+- `lambda-hdl explore --compare-boolean` compares LambdaSat extraction, Shannon
+  decomposition over all variable orders (up to six Boolean inputs), and an optional
+  fixed proposal. Each method gets one candidate for physical measurement. On the
+  FIFO **enqueue control signal**, all three produced the same Nangate45 mapped
+  netlist. Area fell from 3.990 to 3.458 µm². Synthesis predicted lower delay,
+  but post-route delay rose from 68.11 to 76.78 ps. [Study](examples/explore/Enqueue.lean) · [PR #34](https://github.com/lambdaclass/lambda-hdl/pull/34)
 
 - Added verified binary trees for dense indexed muxes and combinational studies
   with Lean-checked alternatives. The `lambda-hdl explore` CLI supports enumerating
